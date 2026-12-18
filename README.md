@@ -10,6 +10,10 @@
 
 *卡瓦格博东壁，晨光模拟的四个时刻。画面来自固件渲染器。*
 
+<img src="docs/gongga-close-dawn.png" width="24%" alt="黎明前的粉光映上贡嘎主峰"><img src="docs/gongga-close-noon.png" width="24%" alt="正午蓝天下的贡嘎雪脊与岩壁"><img src="docs/gongga-close-sunset.png" width="24%" alt="落日将贡嘎主峰染成金色"><img src="docs/gongga-close-twilight.png" width="24%" alt="暮色中的贡嘎主峰和云海">
+
+*贡嘎近景 · 晨前粉光、正午雪脊、日落金山与暮色云海。此视角内置于画框，无需 TF 卡。*
+
 </div>
 
 轻轻转动画框，近处的山脊掠过云层，远处的雪峰仍留在镜框深处。把它放回桌上，视角会慢慢回正。山上的光跟着日期和时间走，你也可以右滑，让一天在 30 秒里过去。
