@@ -1,0 +1,18 @@
+{
+  "source_url": "https://copernicus-dem-30m.s3.eu-central-1.amazonaws.com/Copernicus_DSM_COG_10_N28_00_E098_00_DEM/Copernicus_DSM_COG_10_N28_00_E098_00_DEM.tif",
+  "source_etag": "304d23711fa520e542ad391b685b943b",
+  "source_bytes": 41294776,
+  "source_sha256": "2e2a8b877dbf30aae1c345b4c00f23bec4518bae77890bfc9310ad5214b357ae",
+  "crop_sha256": "bfdea5995396810c498d35908cf6abd07726f5a22de8eaaea9f7b91fe1d39d79",
+  "bounds_requested": [
+    98.44,
+    28.15,
+    98.94,
+    28.78
+  ],
+  "accessed_utc": "2026-09-26T16:37:35Z",
+  "processing": "Pixel-aligned crop only; no resampling or height edits",
+  "attribution": "produced using Copernicus WorldDEM-30 © DLR e.V. 2010-2014 and © Airbus Defence and Space GmbH 2014-2018 provided under COPERNICUS by the European Union and ESA; all rights reserved",
+  "registry": "https://registry.opendata.aws/copernicus-dem/",
+  "license": "https://documentation.dataspace.copernicus.eu/APIs/SentinelHub/Data/DEM/resources/license/License-COPDEM-30.pdf"
+}

@@ -1,0 +1,391 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<title>梅里雪山 · 卡瓦格博东坡 · 雪山画框</title>
+<style>
+:root{--sand:#ffd4a0;--muted:#a1aebb;--line:#293542;--bg:#080e15;--side:min(744px,calc(100vw - 36px),max(240px,calc(100svh - 296px)))}
+*{box-sizing:border-box}
+body{margin:0;background:radial-gradient(ellipse 76% 72% at 50% 37%,#152230 0%,#0b121c 60%,var(--bg) 100%);color:#f1f5fc;font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft YaHei UI","PingFang SC",sans-serif;font-variant-numeric:tabular-nums}
+main{min-height:100svh;display:grid;place-content:center;justify-items:center;padding:16px 0}
+h1{font-size:20px;font-weight:590;letter-spacing:.12em;margin:0;line-height:1}
+svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.65;stroke-linecap:round;stroke-linejoin:round;flex:none}
+header,footer{width:min(calc(100vw - 36px),max(434px,var(--side)))}
+header,.brand,.toolbar,.times,.codes,.slider{display:flex;align-items:center}
+header,.codes,.slider{justify-content:space-between}
+header{margin-bottom:14px}
+.brand{display:grid;grid-template-columns:auto auto;gap:5px 11px}
+.brand svg{grid-row:1/3;color:var(--sand);width:39px;height:34px}
+.brand span{font-size:13px;color:#afc1d3;line-height:1.4;letter-spacing:.045em}
+button{background:transparent;font:inherit;color:inherit;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;gap:7px;letter-spacing:.03em;border:0;transition:background .18s,color .18s;padding:0;border-radius:10px;min-height:38px;touch-action:manipulation}
+button:hover{background:#ffffff0c}
+button:focus-visible,canvas:focus-visible,input:focus-visible{outline:2px solid var(--sand);outline-offset:3px}
+.toolbar{gap:7px}
+.toolbar button{width:38px;color:#ced8e2;border:1px solid #34414f}
+.toolbar #weather{padding:0 12px;width:auto;font-size:13px}
+.toolbar button:hover{background:#ffffff0d}
+#weather[aria-pressed=true],.times button[aria-pressed=true]{color:var(--sand);background:#f3b67915;border-color:#e6b27a55}
+figure{position:relative;margin:0;width:var(--side);height:var(--side);border-radius:5.6%;isolation:isolate;box-shadow:0 20px 54px #03080e80;max-width:100vw}
+#screen{width:100%;height:100%;display:block;border-radius:inherit;cursor:grab;touch-action:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
+#screen:active{cursor:grabbing}
+#notice{position:absolute;inset:0;display:grid;place-items:center;pointer-events:none;text-wrap:balance;color:var(--muted)}
+#notice:empty{display:none}
+footer{margin-top:14px;isolation:isolate}
+.codes{font-size:12px;color:var(--muted);gap:8px;letter-spacing:.02em}
+output{color:var(--sand);font:500 23px/1 "Segoe UI",sans-serif;font-variant-numeric:tabular-nums;letter-spacing:.03em;display:block}
+.slider{margin:6px 0 8px;gap:12px;--morning:34%;--noon:55%;--evening:75%;}
+input{--bar:linear-gradient(90deg,#344970 0%,#455883 calc(var(--morning) - 5%),#f9ba83 var(--morning),#accaf4 calc(var(--morning) + 6%),#c7e7ff var(--noon),#95bbef calc(var(--evening) - 7%),#fdb47a var(--evening),#735570 calc(var(--evening) + 4%),#354568 calc(var(--evening) + 9%))}
+input{flex:1;min-width:0;cursor:pointer;appearance:none;-webkit-appearance:none;background:transparent;margin:0;height:24px}
+input::-webkit-slider-runnable-track{height:5px;border-radius:4px;background:var(--bar)}
+input::-webkit-slider-thumb{appearance:none;width:15px;height:15px;margin-top:-5px;border-radius:100%;background:#fff5e6;box-shadow:0 0 0 3px #161d29,0 0 11px #fff5e6}
+input::-moz-range-track{height:5px;border-radius:4px;background:var(--bar)}
+input::-moz-range-thumb{width:14px;height:14px;border:2px solid #171d29;border-radius:100%;background:#fff5e6}
+.times{gap:4px;padding:3px;background:#080e16a8;border:1px solid var(--line);border-radius:13px}
+.times button{color:#b3c0ce;flex:1;font-size:13px}
+.help{color:#97a6b8;text-align:center;margin:12px 0 0;font-size:12px;letter-spacing:.02em}
+#exit{display:none}
+figure:fullscreen,figure.expanded{position:fixed;inset:0;width:100vw;height:100dvh;background:#04070b;display:grid;place-items:center;border-radius:0;z-index:20}
+:is(figure:fullscreen,figure.expanded) #screen{height:min(100dvh,100vw);width:min(100dvh,100vw);border-radius:4.5%}
+:is(figure:fullscreen,figure.expanded) #exit{display:flex;position:absolute;right:16px;top:16px;width:40px;height:40px;background:#0b101d88;opacity:0;transition:opacity .35s}
+:is(figure:fullscreen,figure.expanded) #exit:is(:hover,:focus-visible),:is(figure:fullscreen,figure.expanded).awake #exit{opacity:1}
+@media(max-width:460px){.brand{gap:4px 8px}.brand svg{width:31px}.brand span{font-size:12px;letter-spacing:0}.times button{font-size:12px;gap:4px}.toolbar #weather{font-size:12px;padding:0 9px}.help{font-size:11px}}
+@media(max-width:374px){.times svg,.brand svg{display:none}.brand{grid-template-columns:auto}.brand span{font-size:11px}.toolbar{gap:3px}.codes{font-size:11px}}
+@media(max-height:570px) and (orientation:landscape){:root{--side:min(calc(100svh - 32px),calc(100vw - 350px))}main{grid-template-columns:var(--side) 300px;grid-template-rows:max-content max-content;gap:0 24px}figure{grid-column:1;grid-row:1/3;align-self:center}header,footer{grid-column:2;width:100%}header{align-self:end}.brand svg,.times svg{display:none}.brand{grid-template-columns:auto}.brand span{font-size:11px}.toolbar #weather{font-size:12px;padding:0 8px}footer{align-self:start}.help{font-size:11px}}
+
+[hidden]{display:none!important}
+.face{width:100%;height:100%;position:relative;container-type:inline-size;border-radius:inherit;overflow:hidden}
+:is(figure:fullscreen,figure.expanded) .face{width:min(100dvh,100vw);height:min(100dvh,100vw);border-radius:4.5%}
+.modes{display:flex;gap:8px;margin-bottom:12px}
+.modes button{border:1px solid #354556;background:#14223280;color:#f0f5fc;flex:1;gap:9px;padding:0 12px;min-height:42px;font-size:13px}
+.modes button svg{width:20px;height:20px;color:var(--sand)}
+.modes button span{margin-left:auto;font-size:12px;color:var(--muted)}
+.modes button:hover,.modes button[aria-expanded=true]{background:#1c2d40;border-color:#58718c}
+body.demo #lighting{color:var(--sand);background:#f3b67915;border-color:#e6b27a55}
+body.demo #zone{color:var(--sand)}
+body.demo .times button[aria-pressed=true]{background:transparent;color:#b3c0ce}
+#menu{position:absolute;inset:0;background:#071320;touch-action:none;user-select:none;overflow:hidden}
+#menu img{pointer-events:none;position:absolute;inset:0;width:100%;height:100%}
+#menu button{position:absolute;min-height:0;left:5.833%;width:88.334%;height:21.667%;border-radius:4.4cqw;background:transparent}
+#menu button:hover{background:#c5e8ff09}
+#menu #close{left:77.3%;top:0;width:22.7%;height:15.833%;border-radius:99px}
+#menu button:focus-visible{outline-offset:-4px}
+#meili{top:16.667%}#near{top:40%}#far{top:63.333%}
+#menu #switch{top:58.333%;height:24.583%}
+#menu .back{top:85%;height:13%}
+#menu[data-side="left"]{animation:openLeft .17s ease-out}
+#menu[data-side="right"]{animation:openRight .17s ease-out}
+@keyframes openLeft{from{opacity:.35;transform:translateX(-18%)}}
+@keyframes openRight{from{opacity:.35;transform:translateX(18%)}}
+@media(prefers-reduced-motion:reduce){#menu[data-side]{animation:none}}
+@media(max-width:415px),(max-height:570px) and (orientation:landscape){.modes button{font-size:12px;padding:0 9px;gap:6px}.modes button span{font-size:11px}}
+@media(max-width:335px){.modes button span{display:none}}
+.times button{padding-inline:2px;gap:4px;white-space:nowrap}
+#rose svg{color:#f6a8ae}
+.times #rose[aria-pressed=true]{border-color:#f6a8ae66;background:#ef888e23;color:#ffb1bc}
+@media(max-width:516px),(max-height:570px) and (orientation:landscape){.times svg{display:none}}
+</style>
+</head>
+<body>
+<main>
+<header>
+<div class="brand"><svg viewBox="0 0 42 32" aria-hidden="true"><path d="M1 27 10 14l4 4L24 3l17 24M14 18l-6 9m10-15 5 3 4-4 5 5M24 3l-1 12 4 7M1 27h40"/></svg><h1 id="peak">梅里雪山</h1><span id="label">卡瓦格博东坡 · 明永冰川</span></div>
+<div class="toolbar">
+<button id="weather" type="button" aria-pressed="false" title="切换时钟与天气（空格）"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>时钟天气</button>
+<button id="expand" type="button" aria-label="全屏" title="全屏（F）"><svg viewBox="0 0 24 24"><path d="M3 9V3h6m6 0h6v6m0 6v6h-6m-6 0H3v-6"/></svg></button>
+</div>
+</header>
+<figure id="stage"><div class="face">
+<canvas id="screen" width="480" height="480" tabindex="0" aria-labelledby="peak label" aria-description="拖动或按方向键模拟倾斜，轻点或按空格查看时钟天气。触屏快速右滑或按 L 查看演示，左滑或按 M 选择雪山。"></canvas>
+<div role="status" id="notice">正在加载山体…</div>
+<section id="menu" role="dialog" aria-labelledby="menuTitle" hidden>
+  <h2 id="menuTitle" hidden></h2>
+  <img alt="" data-page="meili" src="data:image/png;base64,%%meili%%" hidden>
+  <img alt="" data-page="meili-on" src="data:image/png;base64,%%meili-demo-on%%" hidden>
+  <img alt="" data-page="meili-off" src="data:image/png;base64,%%meili-demo-off%%" hidden>
+  <img alt="" data-page="near" src="data:image/png;base64,%%near%%" hidden>
+  <img alt="" data-page="far" src="data:image/png;base64,%%far%%" hidden>
+  <img alt="" data-page="on" src="data:image/png;base64,%%demo-on%%" hidden>
+  <img alt="" data-page="off" src="data:image/png;base64,%%demo-off%%" hidden>
+  <button id="close" aria-label="关闭菜单"></button>
+  <div id="demoMenu" hidden>
+    <button id="switch" role="switch" aria-checked="false" aria-label="演示模式，30 秒看一天，循环播放"></button>
+    <button class="back" aria-label="左滑返回"></button>
+  </div>
+  <div id="peaks" hidden>
+    <button id="meili" aria-label="梅里雪山，卡瓦格博东坡，明永冰川" aria-pressed="true" aria-keyshortcuts="1"></button>
+    <button id="near" aria-label="贡嘎近景，内置" aria-pressed="false" aria-keyshortcuts="2"></button>
+    <button id="far" aria-label="贡嘎远景，TF 卡" aria-keyshortcuts="3" aria-pressed="false"></button>
+    <button class="back" aria-label="右滑返回"></button>
+  </div>
+</section></div>
+<button id="exit" type="button" aria-label="退出全屏"><svg viewBox="0 0 24 24"><path d="M3 9h6V3m6 0v6h6m0 6h-6v6m-6 0v-6H3"/></svg></button>
+</figure>
+<footer>
+<nav class="modes" aria-label="画框菜单">
+  <button id="lighting" aria-controls="menu" aria-expanded="false" title="右滑打开光照演示（L），D 键直接切换演示">
+    <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5M17.5 17.5 19 19M19 5l-1.5 1.5M6.5 17.5 5 19"/></svg>
+    光照演示<span id="runState">右滑 →</span>
+  </button>
+  <button id="models" aria-controls="menu" aria-expanded="false" title="左滑选择雪山（M），按 1 / 2 / 3 直接切换">
+    <svg viewBox="0 0 24 24"><path d="m2 19 7-12 4 6 3-4 6 10zM7 11l2 1.5L11 11"/></svg>
+    选择雪山<span>← 左滑</span>
+  </button>
+</nav>
+<div class="codes"><span>2026 年 12 月 15 日</span><span id="zone">北京时间</span></div>
+<div class="slider"><output for="sun" id="stamp">07:41</output><input aria-label="光照时间" id="sun" type="range" min="0" max="1439" value="461"></div>
+<div class="times" role="group" aria-label="日照时段">
+<button id="rose" data-min="461" aria-pressed="true"><svg viewBox="0 0 24 24"><path d="M2 18h20M6 21h11M3 14l6-6 4 5 3-3 5 5M12 2v2M6 3l1 2m11-2-1 2"/></svg><span>粉霞</span></button>
+<button id="morning" data-min=""><svg viewBox="0 0 24 24"><path d="M2 17h20M5 21h14m-13-7a6 6 0 1 1 12 0M3 12H1m22 0h-2M12 5V2M5.5 7.5 4 6m14.5 1.5L20 6"/></svg><span>金山</span></button>
+<button data-min="570"><svg viewBox="0 0 24 24"><path d="M2 18h20M6 21h11M7 14a5 5 0 1 1 10 0M12 4V1M3 13H1m22 0h-2M6 7 4 5m14 2 2-2"/></svg>晨光</button>
+<button id="noon" data-min=""><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="5"/><path d="M12 1v3m0 16v3M1 12h3m16 0h3M4 4l2 2m12 12 2 2M4 20l2-2M18 6l2-2"/></svg>正午</button>
+<button id="evening" data-min=""><svg viewBox="0 0 24 24"><path d="M2 18h20M6 21h12M5 15a7 7 0 1 1 14 0M2 11H1m22 0h-1M12 6V1m-2 3 2 2 2-2"/></svg><span>暮色</span></button>
+<button data-min="1230"><svg viewBox="0 0 24 24"><path d="M20.7 15A9 9 0 0 1 9 3.3 9.2 9.2 0 1 0 20.7 15Z"/></svg>夜晚</button>
+</div>
+<p class="help" id="hint">拖动模拟倾斜，松手回中。轻点查看时钟和天气。</p>
+</footer>
+</main>
+<script>
+'use strict';
+const $=id=>document.getElementById(id);
+const c=$('screen'),g=c.getContext('2d',{alpha:false}),stage=$('stage'),sun=$('sun');
+let wasm,ptr,im,last=0,lastWind=-1,changed=true,clock=false,alpha=0,panelUntil=0;
+let x=0,y=0,dx=0,dy=0,holding=null,keyHeld=false,recenter=0,rx=0,ry=0;
+const clip=v=>Math.min(1,Math.max(-1,v));
+const move=(a,b,delta)=>a+Math.max(-delta,Math.min(delta,b-a));
+const reduced=matchMedia('(prefers-reduced-motion: reduce)').matches;
+const peaks={
+  meili:['梅里雪山','卡瓦格博东坡 · 明永冰川'],
+  near:['贡嘎雪山','贡嘎主峰 · 近景'],
+  far:['贡嘎雪山','贡嘎主峰 · 远景']
+};
+let demo=false,view='',begin=0,manualMinute=+sun.value,lightSecond=manualMinute*60;
+let currentMenu='',touch=null,blockTap=false;
+const menu=$('menu');
+const baseHint='拖动模拟倾斜，松手回中。轻点查看时钟和天气。';
+function hints(){
+  $('hint').textContent=clock?'杭州天气与电量为示意数据，轻点收起。':
+      demo?'30 秒循环播放一天的光照。拖动时间轴可退出演示。':baseHint;
+}
+function setTime(minutes){
+  sun.value=minutes;
+  $('stamp').value=[Math.floor(minutes/60),minutes%60].map(i=>String(i).padStart(2,'0')).join(':');
+  sun.setAttribute('aria-valuetext',$('stamp').value);
+  document.querySelectorAll('[data-min]').forEach(b=>b.setAttribute('aria-pressed',!demo&&Number(b.dataset.min)===+minutes));
+  changed=true;
+}
+// Sample the shared solar curve directly on each animation frame. The
+// selected peak can change during a lap without restarting the demo.
+function demoAt(t){
+  const elapsed=Math.max(0,Math.trunc(t-begin));
+  return wasm.demoSecond(elapsed%wasm.cycleMs());
+}
+function play(enabled){
+  demo=enabled;
+  if(demo)begin=performance.now();
+  lightSecond=demo?wasm.demoSecond(0):manualMinute*60;
+  document.body.classList.toggle('demo',demo);
+  $('zone').textContent=demo?'演示光照 · 北京时间':'北京时间';
+  $('runState').textContent=demo?'播放中':'右滑 →';
+  $('switch').setAttribute('aria-checked',demo);
+  hints();setTime(Math.floor(lightSecond/60));
+}
+function manualTime(n){manualMinute=n;play(false);closeMenu(false)}
+sun.addEventListener('input',()=>manualTime(+sun.value));
+document.querySelectorAll('[data-min]').forEach(b=>b.onclick=()=>manualTime(+b.dataset.min));
+function togglePanel(){
+  if(currentMenu)closeMenu(false);
+  clock=!clock;panelUntil=performance.now()+12000;
+  $('weather').setAttribute('aria-pressed',clock);hints();
+}
+$('weather').onclick=togglePanel;
+function openMenu(id){
+  if(!wasm)return;
+  if(currentMenu===id){closeMenu();return}
+  if(clock)togglePanel();
+  holding=null;keyHeld=false;alpha=0;recenter=x=y=dx=dy=0;
+  const light=id==='lighting';
+  const state=light?(view==='meili'?'meili-':'')+(demo?'on':'off'):view;
+  menu.querySelectorAll('img').forEach(img=>img.hidden=img.dataset.page!==state);
+  currentMenu=id;
+  $('lighting').setAttribute('aria-expanded',light);
+  $('models').setAttribute('aria-expanded',!light);
+  $('menuTitle').textContent=light?'光照演示':'选择雪山';
+  $('demoMenu').hidden=!light;$('peaks').hidden=light;
+  menu.dataset.side=light?'left':'right';
+  menu.hidden=false;c.inert=true;
+  $('close').focus({preventScroll:true});
+}
+function closeMenu(focus=true){
+  if(!currentMenu)return;
+  currentMenu='';menu.hidden=true;c.inert=false;touch=null;
+  for(const name of ['lighting','models'])$(name).setAttribute('aria-expanded',false);
+  if(focus)c.focus({preventScroll:true});
+  changed=true;
+}
+function selectView(id){
+  if(!wasm||!Object.hasOwn(peaks,id))return false;
+  const meili=id==='meili';
+  if(!(meili?wasm.selectMeili():wasm.selectWide(+(id==='far'))))return false;
+  view=id;
+  const [title,description]=peaks[id];
+  $('peak').textContent=title;
+  $('label').textContent=description;
+  document.title=title+' · '+description+' · 雪山画框';
+  for(const name of Object.keys(peaks))$(name).setAttribute('aria-pressed',name===view);
+  // Use each model's own sunrise, solar noon and sunset. Keep the manual clock fixed.
+  for(const [index,part] of ['morning','noon','evening'].entries()){
+    const minute=wasm.lightMinute(index);
+    $(part).dataset.min=minute;
+    sun.style.setProperty('--'+part,minute/14.4+'%');
+  }
+  $('rose').dataset.min=Math.round(wasm.demoSecond(2050)/60);
+  $('morning').querySelector('span').textContent=meili?'金山':'日出';
+  $('evening').querySelector('span').textContent=meili?'暮色':'金山';
+  if(demo)lightSecond=demoAt(performance.now());
+  setTime(Math.floor(lightSecond/60));
+  closeMenu();changed=true;return true;
+}
+for(const name of Object.keys(peaks))$(name).onclick=()=>selectView(name);
+$('switch').onclick=()=>{play(!demo);closeMenu()};
+$('lighting').onclick=()=>openMenu('lighting');
+$('models').onclick=()=>openMenu('models');
+$('close').onclick=()=>closeMenu();
+document.querySelectorAll('.back').forEach(b=>b.onclick=()=>closeMenu());
+menu.addEventListener('pointerdown',e=>{
+  if(e.isPrimary){blockTap=false;touch={id:e.pointerId,x:e.clientX,y:e.clientY,button:e.target.closest("button")}}
+});
+menu.addEventListener('pointercancel',()=>{touch=null});
+menu.addEventListener('pointerup',e=>{
+  if(!touch||touch.id!==e.pointerId)return;
+  const u=e.clientX-touch.x,v=e.clientY-touch.y;
+  const button=touch.button;
+  touch=null;
+  blockTap=Math.hypot(u,v)>15;
+  if(Math.abs(u)>menu.clientWidth*.17&&Math.abs(u)>1.5*Math.abs(v)&&
+      (currentMenu==='lighting'?u<0:u>0)){
+    e.preventDefault();closeMenu();
+  }else if(e.pointerType==='touch'&&button&&!blockTap){
+    // Some touch browsers omit synthetic clicks immediately after a swipe.
+    // Handle release here and absorb a delayed compatibility click below.
+    e.preventDefault();button.click();
+  }
+});
+// A swipe beginning on the large switch must not toggle it on release.
+menu.addEventListener('click',e=>{
+  if(!currentMenu||(blockTap&&e.detail)){e.preventDefault();e.stopImmediatePropagation()}
+},true);
+function release(){
+  recenter=performance.now()+200;rx=x;ry=y;dx=x;dy=y;
+}
+c.onpointerdown=e=>{
+  if(holding||e.button!==0)return;
+  c.setPointerCapture(e.pointerId);
+  recenter=0;dx=x;dy=y;
+  holding={id:e.pointerId,x:e.clientX,y:e.clientY,at:performance.now(),moved:false,ox:x,oy:y};
+};
+c.onpointermove=e=>{
+  if(!holding||holding.id!==e.pointerId)return;
+  const u=e.clientX-holding.x,v=e.clientY-holding.y;
+  if(!holding.moved&&Math.hypot(u,v)<5)return;
+  holding.moved=true;const scale=c.clientWidth*.30;
+  dx=clip(holding.ox+u/scale);dy=clip(holding.oy+v/scale);
+};
+c.onpointercancel=c.onlostpointercapture=c.onpointerup=e=>{
+  if(!holding||holding.id!==e.pointerId)return;
+  const u=e.clientX-holding.x,v=e.clientY-holding.y,elapsed=performance.now()-holding.at;
+  const swipe=e.type==='pointerup'&&e.pointerType==='touch'&&elapsed<450&&
+      Math.abs(u)>Math.max(52,c.clientWidth*.21)&&Math.abs(u)>Math.abs(v)*1.85;
+  const tap=e.type==='pointerup'&&!holding.moved&&Math.hypot(u,v)<7&&elapsed<450;
+  holding=null;
+  if(swipe)openMenu(u>0?'lighting':'models');
+  else{release();if(tap)togglePanel()}
+};
+let hide;
+function showExit(){stage.classList.add('awake');clearTimeout(hide);hide=setTimeout(()=>stage.classList.remove('awake'),1900)}
+stage.addEventListener('pointermove',showExit);stage.addEventListener('pointerdown',showExit);
+async function full(){
+  if(document.fullscreenElement){await document.exitFullscreen();return}
+  if(stage.classList.contains('expanded')){stage.classList.remove('expanded');return}
+  try{await stage.requestFullscreen()}catch{stage.classList.add('expanded')}
+  showExit();
+}
+$('exit').onclick=$('expand').onclick=full;
+const arrows={ArrowRight:[1,0],ArrowLeft:[-1,0],ArrowDown:[0,1],ArrowUp:[0,-1]};
+window.addEventListener('keydown',e=>{
+  if(e.altKey||e.ctrlKey||e.metaKey)return;
+  if(e.key==='Escape'){
+    if(currentMenu){e.preventDefault();closeMenu()}
+    else stage.classList.remove('expanded');
+    return;
+  }
+  if(!e.repeat&&/^(Digit|Numpad)[123]$/.test(e.code)){
+    selectView(['meili','near','far'][+e.code.slice(-1)-1]);return;
+  }
+  if(e.code==='KeyF'&&!e.repeat){full();return}
+  if((e.code==='KeyL'||e.code==='KeyM')&&!e.repeat){openMenu(e.code==='KeyL'?'lighting':'models');return}
+  if(e.code==='KeyD'&&!e.repeat&&wasm){play(!demo);closeMenu();return}
+  if(currentMenu){
+    if((e.code==='ArrowLeft'&&currentMenu==='lighting')||(e.code==='ArrowRight'&&currentMenu==='models')){
+      e.preventDefault();closeMenu();
+    }
+    return;
+  }
+  if(e.code==='Space'&&!e.repeat&&e.target.tagName!=='BUTTON'){togglePanel();e.preventDefault();return}
+  if(Object.hasOwn(arrows,e.key)&&e.target!==sun&&!holding){
+    e.preventDefault();const m=arrows[e.key];
+    keyHeld=true;recenter=0;
+    dx=clip(dx+.28*m[0]);dy=clip(dy+.28*m[1]);
+  }
+});
+window.addEventListener('keyup',e=>{if(keyHeld&&Object.hasOwn(arrows,e.key)){keyHeld=false;release()}});
+window.addEventListener('blur',()=>{holding=null;keyHeld=false;release()});
+function frame(t){
+  const ms=Math.min(55,Math.max(1,t-last));last=t;
+  if(currentMenu){requestAnimationFrame(frame);return}
+  if(demo){
+    const next=demoAt(t);
+    if(next!==lightSecond){
+      const minutes=Math.floor(next/60);
+      if(minutes!==Math.floor(lightSecond/60))setTime(minutes);
+      lightSecond=next;changed=true;
+    }
+  }
+  if(clock&&t>=panelUntil)togglePanel();
+  const a=alpha,px=x,py=y;
+  if(recenter&&t>=recenter){
+    let part=1-Math.min(1,(t-recenter)/1450);part*=part;
+    dx=rx*part;dy=ry*part;
+    if(!part)recenter=0;
+  }
+  const step=ms*.00218;
+  x=move(x,dx,step);y=move(y,dy,step);
+  alpha=move(alpha,clock?255:0,reduced?255:ms*(clock?1.275:.71));
+  const wind=reduced?0:Math.sin((demo?t:Math.floor(t/100)*100)*Math.PI/32000);
+  if(changed||px!==x||py!==y||alpha!==a||wind!==lastWind){
+    wasm.animateLight(+demo);
+    const p=wasm.draw(x,y,wind,lightSecond,Math.round(alpha),manualMinute*60);
+    if(!im||ptr!==p||im.data.buffer!==wasm.memory.buffer){
+      ptr=p;im=new ImageData(new Uint8ClampedArray(wasm.memory.buffer,p,480*480*4),480,480);
+    }
+    g.putImageData(im,0,0);
+    changed=false;lastWind=wind;
+  }
+  requestAnimationFrame(frame);
+}
+async function boot(){
+  const buffer=Uint8Array.from(atob('%%SCENE%%'),ch=>ch.charCodeAt(0));
+  const scene=await WebAssembly.instantiate(buffer,{env:{sin:Math.sin,atan2:Math.atan2}});
+  wasm=scene.instance.exports;
+  const asset=Uint8Array.from(atob('%%WIDE%%'),ch=>ch.charCodeAt(0));
+  new Uint8Array(wasm.memory.buffer,wasm.payload(),asset.byteLength).set(asset);
+  const eastPack=Uint8Array.from(atob('%%EAST%%'),ch=>ch.charCodeAt(0));
+  new Uint8Array(wasm.memory.buffer,wasm.meiliPayload(),eastPack.byteLength).set(eastPack);
+  if(!selectView('meili'))throw Error('Meili renderer initialization failed');
+  $('notice').textContent='';frame(performance.now());
+}
+boot().catch(e=>{$('notice').textContent='无法加载，请用新版 Edge 或 Chrome 打开。';console.error(e)});
+</script>
+</body>
+</html>

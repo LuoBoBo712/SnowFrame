@@ -1,0 +1,1 @@
+https://github.com/espressif/esp-adf-libs/tree/d98cd582f0b7dc2b8fb187f898ad98c8dcb5f958/esp_audio_codec

@@ -1,0 +1,5 @@
+# Waveshare 2.16, first boot. Preserve vendor configuration below 0x110000 and storage from 0xa00000.
+# Name,Type,SubType,Offset,Size
+factory,app,factory,0x110000,0x8e0000
+nvs,data,nvs,0x9f0000,0x6000
+phy_init,data,phy,0x9f6000,0x1000

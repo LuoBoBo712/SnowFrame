@@ -1,0 +1,54 @@
+{
+  "source": "Contains modified Copernicus Sentinel data (2024). Sentinel-2 Level-2A via Element 84 Earth Search / AWS Sentinel COGs.",
+  "license": "https://sentinels.copernicus.eu/documents/247904/690755/Sentinel_Data_Legal_Notice",
+  "catalog": "https://registry.opendata.aws/sentinel-2-l2a-cogs/",
+  "attribution": "Contains modified Copernicus Sentinel data 2024",
+  "item": "https://earth-search.aws.element84.com/v1/collections/sentinel-2-l2a/items/S2B_47RMM_20241227_0_L2A",
+  "source_product": "S2B_MSIL2A_20241227T040059_N0511_R004_T47RMM_20241227T060449.SAFE",
+  "datetime_utc": "2024-12-27T04:10:32.799000Z",
+  "sun_azimuth": 158.453736767771,
+  "sun_elevation": 35.0826884311675,
+  "cloud_cover_scene_pct": 0.004845,
+  "geotransform_gdal": [
+    462000.0,
+    10.0,
+    0.0,
+    3154000.0,
+    0.0,
+    -10.0
+  ],
+  "bounds_utm": [
+    462000,
+    3138000,
+    478000,
+    3154000
+  ],
+  "crs": "EPSG:32647",
+  "pixel_convention": "upper-left corner. pixel centre (x,y) = (462005+10*col,3153995-10*row)",
+  "data": {
+    "red": "B04 10 m",
+    "green": "B03 10 m",
+    "blue": "B02 10 m",
+    "swir16": "B11 20 m resampled to 10 m bilinear"
+  },
+  "earthsearch:boa_offset_applied": true,
+  "notes": "Float32 bottom-of-atmosphere reflectance, no display gamma. Values can exceed 1 for snow.",
+  "assets": {
+    "green": "https://sentinel-cogs.s3.us-west-2.amazonaws.com/sentinel-s2-l2a-cogs/47/R/MM/2024/12/S2B_47RMM_20241227_0_L2A/B03.tif",
+    "scl": "https://sentinel-cogs.s3.us-west-2.amazonaws.com/sentinel-s2-l2a-cogs/47/R/MM/2024/12/S2B_47RMM_20241227_0_L2A/SCL.tif",
+    "swir16": "https://sentinel-cogs.s3.us-west-2.amazonaws.com/sentinel-s2-l2a-cogs/47/R/MM/2024/12/S2B_47RMM_20241227_0_L2A/B11.tif",
+    "blue": "https://sentinel-cogs.s3.us-west-2.amazonaws.com/sentinel-s2-l2a-cogs/47/R/MM/2024/12/S2B_47RMM_20241227_0_L2A/B02.tif",
+    "red": "https://sentinel-cogs.s3.us-west-2.amazonaws.com/sentinel-s2-l2a-cogs/47/R/MM/2024/12/S2B_47RMM_20241227_0_L2A/B04.tif"
+  },
+  "scl_pct": {
+    "2": 32.24984375,
+    "4": 14.7559375,
+    "5": 21.9759375,
+    "6": 0.15578125,
+    "7": 0.00609375,
+    "8": 0.00015625,
+    "11": 30.85625
+  },
+  "scl_cloud_pct": 0.00015625,
+  "scl_note": "Initial SCL 20 m read provided 800x800 scene statistics only. The SCL raster is not included in this local export."
+}
