@@ -1,7 +1,10 @@
 #include "scenecard.h"
 #include "wide_meta.h"
+#include "namcha_meta.h"
 #include "meili_meta.h"
+#include "close_meta.h"
 #include <atomic>
+#include <initializer_list>
 #include <cerrno>
 #include <cstdio>
 #include <cstdint>
@@ -11,141 +14,176 @@
 #include <sys/stat.h>
 #include "esp_heap_caps.h"
 #include "esp_log.h"
+#include "esp_timer.h"
 #include "mbedtls/sha256.h"
 
-extern "C" const unsigned char installStart[] asm("_binary_GGINSTALL_BIN_start");
-extern "C" const unsigned char installEnd[] asm("_binary_GGINSTALL_BIN_end");
-extern "C" const unsigned char installMeiliStart[] asm("_binary_MEILI30_BIN_start");
-extern "C" const unsigned char installMeiliEnd[] asm("_binary_MEILI30_BIN_end");
+extern "C" const unsigned char meiliStart[] asm("_binary_MEILI30_BIN_start");
+extern "C" const unsigned char meiliEnd[] asm("_binary_MEILI30_BIN_end");
 
 namespace scenecard {
 namespace {
 using gallery::Card;
 constexpr char tag[]="gongga";
 constexpr unsigned chunk=4096;
+static_assert(namchaSize>0 && sizeof(namchaSHA)==32);
 static_assert(wideSize>0 && sizeof(wideSHA)==32);
-static_assert(meiliSize>0 && sizeof(meiliSHA)==32);
+static_assert(closeSize>0 && sizeof(closeSHA)==32);
 
 struct Asset {
-    const char *label,*path,*prefix;
+    const char *label,*path;
     unsigned size;
-    const unsigned char *sha,*first,*last;
-    std::atomic<bool> pending{false};
+    const unsigned char *sha;
     std::atomic<Card> state{Card::Checking};
-    // Only the TF worker initializes this pointer, before publishing Ready.
-    // A later rescan checks the file again without touching live pixels.
-    const unsigned char* verified=nullptr;
-    const unsigned char* data() const {
-        return state.load()==Card::Ready?verified:nullptr;
-    }
 };
-Asset meili{"meili","/tf/MEILI30.BIN","MLI",meiliSize,meiliSHA,installMeiliStart,installMeiliEnd};
-Asset wide{"wide","/tf/GGWIDE.BIN","GGW",wideSize,wideSHA,installStart,installEnd};
+Asset namcha{"namcha","/tf/NAMCHA.BIN",namchaSize,namchaSHA};
+Asset nearView{"close","/tf/GGCLOSE.BIN",closeSize,closeSHA};
+Asset wide{"wide","/tf/GGWIDE.BIN",wideSize,wideSHA};
 
-bool readChecked(const Asset& asset,const char* file,unsigned char* dest,unsigned char* scratch){
+// Single producer / consumer. Publishing Requested hands the slot to
+// music's worker. Publishing Finished hands it back to the render task,
+// including on failures. The worker never frees a published payload.
+enum class Phase { Idle, Requested, Reading, Finished };
+std::atomic<Phase> phase{Phase::Idle};
+std::atomic<bool> cancelled{false}, probePending{false};
+Asset* target=nullptr;
+unsigned char* packet=nullptr;
+
+const unsigned char* bytes(const Asset& a){
+    return phase.load()==Phase::Finished && target==&a && !cancelled.load()
+           && a.state.load()==Card::Ready ? packet : nullptr;
+}
+bool readAndHash(int fd,mbedtls_sha256_context& ctx,unsigned char* scratch,unsigned n){
+    return read(fd,scratch,n)==ssize_t(n) && mbedtls_sha256_update(&ctx,scratch,n)==0;
+}
+// Keep the aligned SD read buffer on the internal task stack, but retire
+// its whole frame before the next decoder call, even under -O3.
+__attribute__((noinline)) bool readChunk(int fd,mbedtls_sha256_context& ctx,
+                                        unsigned char* dest,unsigned n){
+    alignas(16) unsigned char scratch[chunk];
+    if(!readAndHash(fd,ctx,scratch,n))return false;
+    memcpy(dest,scratch,n);
+    return true;
+}
+bool readChecked(const Asset& asset,const char* file,unsigned char* dest,unsigned char* scratch,
+                 void (*yieldAudio)()=nullptr){
     int fd=open(file,O_RDONLY);
     if(fd<0)return false;
     mbedtls_sha256_context ctx;
     mbedtls_sha256_init(&ctx);
     bool ok=mbedtls_sha256_starts(&ctx,0)==0;
+    const auto beforeRead=[&](){
+        if(!dest)return true;
+        if(cancelled.load())return false;
+        if(!yieldAudio)return true;
+        yieldAudio();
+        return !cancelled.load();
+    };
     for(unsigned pos=0;ok && pos<asset.size;){
+        if(!beforeRead()){ok=false;break;}
         unsigned n=asset.size-pos<chunk?asset.size-pos:chunk;
-        ok=read(fd,scratch,n)==ssize_t(n) && mbedtls_sha256_update(&ctx,scratch,n)==0;
-        if(ok && dest)memcpy(dest+pos,scratch,n);
+        ok=dest?readChunk(fd,ctx,dest+pos,n):readAndHash(fd,ctx,scratch,n);
         pos+=n;
     }
     unsigned char digest[32];
-    ok=ok && read(fd,scratch,1)==0 && mbedtls_sha256_finish(&ctx,digest)==0 &&
+    alignas(16) unsigned char trailing;
+    ok=ok && beforeRead() && read(fd,dest?&trailing:scratch,1)==0 && mbedtls_sha256_finish(&ctx,digest)==0 &&
         memcmp(digest,asset.sha,sizeof digest)==0;
     mbedtls_sha256_free(&ctx);
     return close(fd)==0 && ok;
 }
 
-bool absent(const char* file){
+void probe(Asset& a,bool mounted){
     struct stat st{};
-    return stat(file,&st)!=0 && errno==ENOENT;
-}
-
-// Fixed destinations and explicit commands only. Renderer data always
-// comes from the verified final file, including immediately after install.
-bool install(const Asset& asset,unsigned char* scratch){
-    if(uintptr_t(asset.last)-uintptr_t(asset.first)!=asset.size)return false;
-    char temp[24];
-    int fd=-1;
-    for(int i=0;i<32 && fd<0;i++){
-        snprintf(temp,sizeof temp,"/tf/%s%02d.TMP",asset.prefix,i);
-        fd=open(temp,O_WRONLY|O_CREAT|O_EXCL,0600);
-        if(fd<0 && errno!=EEXIST)return false;
+    Card state=Card::Missing;
+    if(mounted){
+        if(stat(a.path,&st)==0){
+            state=S_ISREG(st.st_mode) && uint64_t(st.st_size)==a.size ? Card::Ready : Card::Error;
+        }
+        else if(errno!=ENOENT)state=Card::Error;
     }
-    if(fd<0)return false;
-    ESP_LOGI(tag,"TF %s installing bytes=%u",asset.label,asset.size);
-    bool ok=true;
-    for(unsigned pos=0;ok && pos<asset.size;){
-        unsigned n=asset.size-pos<chunk?asset.size-pos:chunk;
-        memcpy(scratch,asset.first+pos,n);
-        ok=write(fd,scratch,n)==ssize_t(n);
-        pos+=n;
-    }
-    if(ok)ok=fsync(fd)==0;
-    if(close(fd))ok=false;
-    // ESP-IDF FAT VFS uses f_rename, which rejects an existing target.
-    if(ok && readChecked(asset,temp,nullptr,scratch) && absent(asset.path) &&
-       rename(temp,asset.path)==0)return true;
-    unlink(temp); // only the exclusive file this invocation created
-    return false;
+    a.state.store(state);
 }
-
-void failure(Asset& asset,const char* reason){
-    ESP_LOGW(tag,"TF %s error reason=%s largestPSRAM=%u KiB",asset.label,reason,
-             unsigned(heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM)/1024));
-    asset.state.store(Card::Error);
-}
-void load(Asset& asset,bool mounted,bool requested){
-    if(!mounted || (!requested && absent(asset.path))){
-        ESP_LOGI(tag,"TF %s missing card=%d",asset.label,int(mounted));
-        asset.state.store(Card::Missing);
+void load(Asset& a,bool mounted,bool busy,void (*yieldAudio)()){
+    if(!mounted){a.state.store(Card::Missing);return;}
+    if(cancelled.load() || a.state.load()!=Card::Ready)return;
+    // Do not starve the audio decoder or wait on it indefinitely. A busy
+    // or low-memory response leaves the menu entry available for retry.
+    if(busy && !yieldAudio){ESP_LOGW(tag,"TF %s busy",a.label);return;}
+    const auto t=esp_timer_get_time();
+    auto* dest=static_cast<unsigned char*>(
+        heap_caps_aligned_alloc(16,a.size,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT));
+    if(!dest){
+        ESP_LOGW(tag,"TF %s error reason=psram largestPSRAM=%u KiB",a.label,
+                 unsigned(heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM)/1024));
         return;
     }
-    // Even on explicit install, the only action for an existing file is
-    // verification. A failed stat other than ENOENT never enables writes.
-    const bool create=requested && absent(asset.path);
-    auto* dest=asset.verified?nullptr:static_cast<unsigned char*>(
-        heap_caps_aligned_alloc(16,asset.size,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT));
-    if(!asset.verified && !dest){failure(asset,"psram");return;}
-    alignas(16) unsigned char scratch[chunk];
-    if(create && !install(asset,scratch)){
-        if(dest)heap_caps_free(dest);
-        failure(asset,"install");return;
+    if(!readChecked(a,a.path,dest,nullptr,busy?yieldAudio:nullptr) || cancelled.load()){
+        heap_caps_free(dest);
+        if(!cancelled.load()){
+            struct stat st{};
+            a.state.store(stat(a.path,&st)!=0 && errno==ENOENT ? Card::Missing : Card::Error);
+            ESP_LOGW(tag,"TF %s error reason=read_or_sha256",a.label);
+        }
+        return;
     }
-    if(!readChecked(asset,asset.path,dest,scratch)){
-        if(dest)heap_caps_free(dest);
-        failure(asset,"read_or_sha256");return;
-    }
-    if(dest)asset.verified=dest;
-    asset.state.store(Card::Ready);
-    ESP_LOGI(tag,"TF %s ready bytes=%u sha256=ok source=card installed=%d freePSRAM=%u KiB",
-             asset.label,asset.size,int(create),unsigned(heap_caps_get_free_size(MALLOC_CAP_SPIRAM)/1024));
-}
-void serviceOne(Asset& asset,bool mounted,bool busy){
-    if(!asset.pending.exchange(false))return;
-    if(busy){ESP_LOGW(tag,"TF %s error reason=audio_busy",asset.label);return;}
-    load(asset,mounted,true);
+    packet=dest;
+    ESP_LOGI(tag,"TF %s ready bytes=%u sha256=ok source=card installed=0 freePSRAM=%u KiB load_ms=%u",
+             a.label,a.size,freePSRAM(),unsigned((esp_timer_get_time()-t)/1000));
 }
 }
-const unsigned char* data(){return wide.data();}
+unsigned freePSRAM(){return unsigned(heap_caps_get_free_size(MALLOC_CAP_SPIRAM)/1024);}
+void request(int scene){
+    target=scene==gallery::Namcha?&namcha:scene==gallery::Wide?&wide:&nearView;
+    cancelled.store(false);
+    phase.store(Phase::Requested);
+}
+void requestProbe(){probePending.store(true);}
+void cancel(){cancelled.store(true);}
+bool finished(){return phase.load()==Phase::Finished;}
+void release(){
+    if(packet)heap_caps_free(packet);
+    packet=nullptr;
+    target=nullptr;
+    phase.store(Phase::Idle);
+}
+const unsigned char* data(){return bytes(wide);}
 gallery::Card status(){return wide.state.load();}
-void requestInstall(){wide.pending.store(true);}
-const unsigned char* meiliData(){return meili.data();}
-gallery::Card meiliStatus(){return meili.state.load();}
-void requestMeiliInstall(){meili.pending.store(true);}
-void scanned(bool mounted){
-    meili.state.store(Card::Checking);
-    wide.state.store(Card::Checking);
-    load(meili,mounted,false);
-    load(wide,mounted,false);
+const unsigned char* closeData(){return bytes(nearView);}
+gallery::Card closeStatus(){return nearView.state.load();}
+const unsigned char* meiliData(){return meiliStart;}
+gallery::Card meiliStatus(){
+    return !(uintptr_t(meiliStart)&3) && uintptr_t(meiliEnd)-uintptr_t(meiliStart)==meiliSize
+         ? Card::Ready:Card::Error;
 }
-void service(bool mounted,bool busy){
-    serviceOne(meili,mounted,busy);
-    serviceOne(wide,mounted,busy);
+const unsigned char* namchaData(){return bytes(namcha);}
+gallery::Card namchaStatus(){return namcha.state.load();}
+void scanned(bool mounted){
+    probePending.store(false);
+    nearView.state.store(Card::Checking);
+    wide.state.store(Card::Checking);
+    namcha.state.store(Card::Checking);
+    probe(nearView,mounted);
+    probe(wide,mounted);
+    probe(namcha,mounted);
+    ESP_LOGI(tag,"TF index close=%u wide=%u namcha=%u freePSRAM=%u KiB",
+             unsigned(closeStatus()),unsigned(status()),unsigned(namchaStatus()),freePSRAM());
+}
+void service(bool mounted,bool busy,void (*yieldAudio)()){
+    const auto step=phase.load();
+    if(step==Phase::Reading)return; // Do not re-enter or consume a pending probe in the pump.
+    if(step==Phase::Requested){
+        phase.store(Phase::Reading);
+        load(*target,mounted,busy,yieldAudio);
+        phase.store(Phase::Finished);
+        return;
+    }
+    if(!busy && probePending.exchange(false) && mounted){
+        // Only revisit failed entries once per picker opening. No file
+        // opens, heap allocations or rechecks of working scenes.
+        for(auto* a : {&nearView,&wide,&namcha}){
+            const auto s=a->state.load();
+            if(s==Card::Missing || s==Card::Error)probe(*a,true);
+        }
+    }
 }
 }

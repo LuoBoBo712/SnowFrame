@@ -1,0 +1,6 @@
+PASS real.m4a, 1001 packet and pre-roll checks, exact unit
+PASS real.aac, 1001 packet and pre-roll checks, aligned VBR
+PASS equal.aac, 1001 packet and pre-roll checks, exact unit
+PASS max.aac, 1001 packet and pre-roll checks, exact unit
+PASS ADTS rejected inconsistent header
+PASS M4A multi-run, co64, fixed/variable sizes and rejected bad tables

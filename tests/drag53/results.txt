@@ -1,0 +1,8 @@
+PASS 0 degrees: four pages both directions, 191 vs 192 px, short-edge rule
+PASS 90 degrees: four pages both directions, 191 vs 192 px, short-edge rule
+PASS 180 degrees: four pages both directions, 191 vs 192 px, short-edge rule
+PASS 270 degrees: four pages both directions, 191 vs 192 px, short-edge rule
+PASS hold, reversal, release position, missing packets, multitouch abort, sleep cancel
+PASS two confirmed empty packets and 50 ms, single empty packet, 105 ms silence fallback
+PASS Wi-Fi, brightness, seek, volume, playlist paging, no unintended actions
+PASS 335 gestures and 16720 exact finger-to-menu positions, silent host replay

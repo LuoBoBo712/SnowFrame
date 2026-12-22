@@ -88,7 +88,8 @@ def main():
     with TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
         exe=Path(tmp)/('predawn.exe' if os.name=='nt' else 'predawn')
         env=dict(os.environ, ZIG_LOCAL_CACHE_DIR=str(Path(tmp)/'cache'),
-                 MEILI_PACK=str(TESTS.parent/'MEILI30.BIN'))
+                 MEILI_PACK=str(TESTS.parent/'board/main/MEILI30.BIN'),
+                 CLOSE_PACK=str(TESTS.parent/'board/main/GGCLOSE.BIN'))
         sp.run([zig_binary(),'c++','-std=c++17','-O3','-I',SNOW,TESTS/'predawn.cpp',
                 SNOW/'frame.cpp','-o',exe],cwd=TESTS.parent,env=env,check=True)
         with sp.Popen([exe],cwd=TESTS.parent,env=env,stdout=sp.PIPE) as proc:

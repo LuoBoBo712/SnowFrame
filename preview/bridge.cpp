@@ -1,6 +1,8 @@
 // CPU preview. The same strip and caption code that is used on the ESP32.
 #include "frame.h"
 #include "meili_meta.h"
+#include "close_meta.h"
+#include "wide_meta.h"
 #include "panel.h"
 #include "gallery_time.h"
 #include "string.h"
@@ -11,20 +13,29 @@ extern "C" int strncmp(const char *a,const char *b,size_t n){
     }
     return 0;
 }
+// Freestanding Wasm has no libc. The renderer compares cached RGB565 keys.
+extern "C" int memcmp(const void* a,const void* b,size_t n){
+    auto* x=static_cast<const unsigned char*>(a);
+    auto* y=static_cast<const unsigned char*>(b);
+    for(size_t i=0;i<n;++i)if(x[i]!=y[i])return int(x[i])-int(y[i]);
+    return 0;
+}
 namespace {
 using namespace snow;
 static_assert(Width==480 && Height==480);
 alignas(16) Pixel strip[20*480];
 alignas(16) unsigned rgba[480*480];
-alignas(16) unsigned char pack[WIDE_SIZE],east[meiliSize];
+alignas(16) unsigned char pack[wideSize],east[meiliSize],nearPack[closeSize];
 constexpr int day=20802; // 2026-12-15 in China
 }
 extern "C" __attribute__((export_name("payload")))
 unsigned char* payload(){return pack;}
 extern "C" __attribute__((export_name("meiliPayload")))
 unsigned char* meiliPayload(){return east;}
+extern "C" __attribute__((export_name("closePayload")))
+unsigned char* closePayload(){return nearPack;}
 extern "C" __attribute__((export_name("selectWide")))
-int selectGongga(int wide){return snow::selectWide(wide!=0,wide?pack:nullptr);}
+int selectGongga(int wide){return wide?snow::selectWide(true,pack):snow::selectClose(nearPack);}
 extern "C" __attribute__((export_name("selectMeili")))
 int selectMeiliView(){return snow::selectMeili(east);}
 // Re-evaluate after each model switch. Each summit has its own location and horizon.

@@ -23,13 +23,13 @@ int main(){
     if(_setmode(_fileno(stdout),_O_BINARY)==-1)fail("binary stdout");
 #endif
     alignas(16) static unsigned char far[wideSize];
-    auto f=std::fopen("GGWIDE.BIN","rb");
+    auto f=std::fopen("board/main/GGINSTALL.BIN","rb");
     if(!f || std::fread(far,1,sizeof far,f)!=sizeof far || std::fgetc(f)!=EOF)
         fail("invalid wide pack");
     std::fclose(f);
     fog=false;
     for(int scene: {2,0,1}){
-        if(scene==2?!loadEast():!snow::selectWide(scene==1,scene==1?far:nullptr))
+        if(scene==2?!loadEast():(scene==1?!snow::selectWide(true,far):!loadClose()))
             fail("scene selection");
         for(int date: {20802,20900,20990}){
             day=date;

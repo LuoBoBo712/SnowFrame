@@ -164,7 +164,7 @@ bool media(Reader& r,uint64_t pos){
     }
     return false;
 }
-bool nextChunk(Reader& r){
+bool chunkRun(Reader& r){
     if(r.chunk>=r.offsets.count)return false;
     U number=r.chunk+1; // stsc is one-based
     if(number==r.nextChange){
@@ -181,11 +181,15 @@ bool nextChunk(Reader& r){
         }
     }
     if(!r.perChunk || r.perChunk>r.sizes.count-r.sample)return false;
+    return true;
+}
+bool nextChunk(Reader& r){
+    if(!chunkRun(r))return false;
     const Byte* offset=item(r.source,r.offsets,r.chunk,r.offsetWidth,r.offsetBuffer);
     if(!offset)return false;
     r.cursor=r.offsetWidth==4?be32(offset):be64(offset);
     if(!media(r,r.cursor))return false;
-    r.chunk=number;r.remaining=r.perChunk;
+    ++r.chunk;r.remaining=r.perChunk;
     return true;
 }
 }
@@ -213,6 +217,38 @@ bool Reader::open(FILE* file){
     close();
     if(vivid)objectType=0x101;
     return false;
+}
+bool Reader::seek(U au,bool (*cancelled)()){
+    if(!source || au>=sizes.count)return false;
+    // Walk stsc runs, not packets. Only the selected chunk requires an
+    // offset read and, for variable-size samples, a local prefix sum.
+    sample=chunk=remaining=perChunk=run=0;
+    nextChange=1;
+    while(true){
+        if((cancelled && cancelled()) || !chunkRun(*this))return false;
+        const U chunks=(nextChange?nextChange-1:offsets.count)-chunk;
+        if(!chunks || chunks>(sizes.count-sample)/perChunk)return false;
+        const U skip=(au-sample)/perChunk;
+        if(skip<chunks){
+            chunk+=skip;sample+=skip*perChunk;
+            break;
+        }
+        chunk+=chunks;sample+=chunks*perChunk;
+    }
+    if(!nextChunk(*this))return false;
+    const U skip=au-sample;
+    uint64_t bytes=uint64_t(skip)*fixedSize;
+    if(!fixedSize){
+        for(U i=0;i<skip;i++){
+            if(!(i%256) && cancelled && cancelled())return false;
+            const Byte* entry=item(source,sizes,sample+i,4,sizeBuffer);
+            if(!entry || !be32(entry))return false;
+            bytes+=be32(entry);
+        }
+    }
+    if(bytes>=mediaEnd-cursor)return false;
+    remaining-=skip;sample=au;cursor+=bytes;
+    return true;
 }
 size_t Reader::read(uint8_t* out,size_t capacity){
     if(!source || !out || sample>=sizes.count)return 0;

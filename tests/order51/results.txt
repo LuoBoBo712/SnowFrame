@@ -1,0 +1,6 @@
+PASS once, repeat one, repeat all, manual skip and wrap at every size
+PASS 1..96 tracks x 6 seeds x 3 starting positions x 32 rounds, unique permutations and boundary checks
+PASS previous and next retrace complete history across rounds, including initial previous
+PASS invalid requests, reset, mode changes, count changes and reselection
+PASS 20,000 fixed seeds, all 20 possible five-track first/last pairs within 25% of expected
+PlayOrder uses 116 bytes, no heap or file access

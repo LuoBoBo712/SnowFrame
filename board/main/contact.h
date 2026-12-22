@@ -11,7 +11,7 @@ struct Contact {
     bool poll(unsigned now)const{
         return down && now-seen>=60 && now-lastPoll>=40;
     }
-    Result step(unsigned now,bool valid,bool active,bool multiple,int x,int y){
+    Result step(unsigned now,bool valid,bool active,bool multiple,int x,int y,bool quickRelease=false){
         if(valid){
             lastPoll=now;
             if(multiple){
@@ -34,7 +34,7 @@ struct Contact {
                 return None;
             }
         }
-        if(down && now-seen>=105){
+        if(down && now-seen>=(quickRelease?50u:105u)){
             bool tap=!blocked&&!moved&&seen-start<=450;
             down=false;blocked=false;
             return tap?Tap:None;

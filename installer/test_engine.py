@@ -2,6 +2,8 @@
 """Run against the real esptool writer and a memory-backed ESP stub. No physical I/O."""
 import contextlib
 import hashlib
+import json
+import os
 from pathlib import Path
 import tempfile
 import unittest
@@ -108,6 +110,100 @@ class TestEngine(unittest.TestCase):
         for result in ([], [obj,obj]):
             with patch.object(e,"comports",return_value=result), self.assertRaises(ValueError):
                 e.identity()
+
+
+class TestSceneExport(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.folder = Path(tmp.name)
+        self.destination = self.folder / "export"
+        self.destination.mkdir()
+        self.source = Path(__file__).resolve().parents[1]
+        self.packs = {name:(self.source/name).read_bytes() for name in e.SCENES}
+        self.manifest = self.folder/"sha256.json"
+        self.manifest.write_text(json.dumps({k:hashlib.sha256(v).hexdigest()
+                                             for k, v in self.packs.items()}), "utf8")
+
+    def export(self):
+        with patch.object(e.serial, "Serial", side_effect=AssertionError("unexpected serial access")):
+            return e.export_scenes(self.folder, self.source, self.destination)
+
+    def test_export_repeat(self):
+        self.assertEqual(self.export(), 2)
+        self.assertEqual({f.name:f.read_bytes() for f in self.destination.iterdir()}, self.packs)
+        with patch.object(e.tempfile, "NamedTemporaryFile", side_effect=AssertionError("rewriting")):
+            self.assertEqual(self.export(), 0)
+
+    def test_single_missing_pack(self):
+        wide = self.destination/"GGWIDE.BIN"
+        wide.write_bytes(self.packs[wide.name])
+        self.assertEqual(self.export(), 1)
+        self.assertEqual({f.name:f.read_bytes() for f in self.destination.iterdir()}, self.packs)
+
+    def test_conflict_prevents_writes(self):
+        wide = self.destination/"GGWIDE.BIN"
+        wide.write_bytes(b"keep")
+        with self.assertRaisesRegex(ValueError, "GGWIDE.BIN"):
+            self.export()
+        self.assertEqual(list(self.destination.iterdir()), [wide])
+        self.assertEqual(wide.read_bytes(), b"keep")
+
+    def test_bad_manifest_prevents_writes(self):
+        self.manifest.write_text(json.dumps({k:"0"*64 for k in self.packs}))
+        with self.assertRaises(ValueError):
+            self.export()
+        self.assertFalse(list(self.destination.iterdir()))
+
+    def test_failed_write_leaves_no_pack(self):
+        with patch.object(e.os, "fsync", side_effect=OSError("full")), self.assertRaises(OSError):
+            self.export()
+        self.assertFalse(list(self.destination.iterdir()))
+
+    def test_late_conflict_never_overwrites(self):
+        name = "rename" if os.name == "nt" else "link"
+        publish = getattr(e.os, name)
+        def create_first(tmp, dest):
+            Path(dest).write_bytes(b"keep")
+            return publish(tmp, dest)
+        with patch.object(e.os, name, side_effect=create_first), self.assertRaises(FileExistsError):
+            self.export()
+        self.assertEqual({f.name:f.read_bytes() for f in self.destination.iterdir()},
+                         {"GGCLOSE.BIN": b"keep"})
+
+
+class TestBoardStatus(unittest.TestCase):
+    def receipt(self, wide, meili, close):
+        status = (f"gallery status demo=0 far=0 card={wide} meili=1 meiliCard={meili} "
+                  f"namcha=0 namchaCard=2 closeCard={close}\n").encode("ascii")
+        device = ("MOCK", "test")
+        with patch.object(e, "identity", return_value=device), patch.object(e.time, "sleep"), \
+             patch.object(e.serial, "Serial") as serial:
+            port = serial.return_value
+            port.readline.side_effect = [
+                b"unrelated\n",
+                b"gallery status demo=0 far=0 card=0 meili=1 meiliCard=1 namcha=0 namchaCard=0 closeCard=0\n",
+                status]
+            result = e.confirm(device)
+            self.assertTrue(port.write.call_count)
+            for args, _ in port.write.call_args_list:
+                self.assertEqual(args, (b"GGV\n",))
+            return result
+
+    def test_no_card(self):
+        self.assertIn("导出 TF 场景", self.receipt(2, 1, 2))
+
+    def test_missing_close(self):
+        self.assertIn("导出 TF 场景", self.receipt(1, 1, 2))
+
+    def test_available(self):
+        self.assertIn("检测到两个贡嘎", self.receipt(1, 1, 1))
+
+    def test_bad_card(self):
+        self.assertIn("状态异常", self.receipt(3, 1, 1))
+
+    def test_bad_internal(self):
+        self.assertIn("内置梅里场景异常", self.receipt(1, 3, 1))
 
 
 if __name__ == "__main__":

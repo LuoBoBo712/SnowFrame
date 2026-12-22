@@ -1,0 +1,5 @@
+Empty startup, both legacy formats, truncated, unknown, duplicate and malformed records OK.
+Legacy association, wrong identity, 100 repeated reconnects without flash writes OK.
+IP and AP confirmation, timeout, duplicate suppression, credential update, reboot and write failure recovery OK.
+Five-entry LRU, exact 32-byte names, fallback, recency after reboot and DHCP timeout OK.
+Full-round backoff, late disconnect during commit and subsequent recovery OK.

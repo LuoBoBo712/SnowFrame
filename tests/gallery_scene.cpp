@@ -2,62 +2,78 @@
 // substituted in this translation unit. No files, radio or hardware are used.
 #include "settings_host.h"
 #include <cstdlib>
+#include <initializer_list>
 #include "scenecard.h"
 #include "frame.h"
 
 namespace {
-int saved=-1,legacy=-1;
-gallery::Card card=gallery::Card::Checking;
-gallery::Card meiliCard=gallery::Card::Checking;
-const unsigned char packed[]={1},eastPack[]={2};
-int applied=-1;
-int draws=0;
-}
-int nvs_get_u8(int h,const char* key,uint8_t* out){
-    assert(h==NVS_READONLY);
-    if(!std::strcmp(key,"wide")){
-        if(legacy<0)return 1;
-        *out=uint8_t(legacy);return ESP_OK;
-    }
-    assert(!std::strcmp(key,"scene"));
-    if(saved<0)return 1;
-    *out=uint8_t(saved);return ESP_OK;
-}
-int nvs_set_u8(int h,const char* key,uint8_t value){
-    assert(h==NVS_READWRITE && !std::strcmp(key,"scene"));
-    assert(value<=2);
-    saved=value;++writes;return ESP_OK;
+using Card=gallery::Card;
+Card namchaCard=Card::Checking,card=Card::Checking,closeCard=Card::Checking;
+constexpr auto meiliCard=Card::Ready;
+const unsigned char closePack[]={0},packed[]={1},eastPack[]={2},namchaPack[]={3};
+int applied=-1,draws=0;
+bool loseClose=false,rejectClose=false;
 }
 namespace scenecard {
+// Clock regression uses an immediate TF result. tests/lazy48 covers
+// the production worker, cancellation and real renderer bindings.
+void request(int){}
+void requestProbe(){}
+void cancel(){}
+void release(){}
+bool finished(){return true;}
+unsigned freePSRAM(){return 0;}
+
+gallery::Card closeStatus(){return closeCard;}
+const unsigned char* closeData(){
+    assert(closeCard==Card::Ready);
+    if(loseClose){closeCard=Card::Checking;return nullptr;}
+    return closePack;
+}
+gallery::Card namchaStatus(){return namchaCard;}
+const unsigned char* namchaData(){assert(namchaCard==gallery::Card::Ready);return namchaPack;}
 gallery::Card status(){return card;}
 gallery::Card meiliStatus(){return meiliCard;}
 const unsigned char* meiliData(){assert(meiliCard==gallery::Card::Ready);return eastPack;}
 const unsigned char* data(){assert(card==gallery::Card::Ready);return packed;}
 }
 namespace snow {
+bool selectNamcha(const unsigned char* data){assert(data==namchaPack);applied=3;++draws;setSite(true);return true;}
 bool selectWide(bool wide,const unsigned char* data){
-    assert(data==(wide?packed:nullptr));
-    applied=wide?1:0;++draws;setSite(false);return true;
+    assert(wide && data==packed);
+    applied=1;++draws;setSite(false);return true;
+}
+bool selectClose(const unsigned char* data){
+    assert(data==closePack);
+    if(rejectClose)return false;
+    applied=0;++draws;setSite(false);return true;
 }
 bool selectMeili(const unsigned char* data){
-    assert(data==eastPack);applied=2;++draws;setSite(true);return true;
+    assert(data==eastPack);applied=2;++draws;setSite(false,true);return true;
 }
 }
 #define ESP_LOGI(tag,...) (void)sizeof(std::printf(__VA_ARGS__))
 #include "../board/main/gallery.cpp"
 
-void check(int scene, int choice){
+bool tick(){
+    bool changed=gallery::service(nowUs);
+    if(gallery::loading())changed=gallery::service(nowUs)||changed;
+    assert(!gallery::loading());
+    return changed;
+}
+void check(int scene){
     auto s=gallery::status();
-    assert(s.card==card && s.meiliCard==meiliCard);
+    assert(s.card==card && s.meiliCard==meiliCard && s.closeCard==closeCard);
     assert(s.far==(scene==1) && s.meili==(scene==2) && applied==scene);
-    assert(snow::isMeili==s.meili && saved==choice);
+    assert((snow::isNamcha==s.namcha&&snow::isMeili==s.meili) && writes==0);
+    assert(s.namcha==(scene==3)&&s.namchaCard==namchaCard);
     const int before=draws,n=writes;
-    assert(!gallery::service(nowUs) && draws==before && writes==n);
+    assert(!tick() && draws==before && writes==n);
 }
 static_assert(gallery::cycleMs==30000);
-void checkMeiliCycle(int firstDay){
-    assert(snow::isMeili && !gallery::status().demo);
-    gallery::setDemo(true);assert(gallery::service(nowUs));
+void checkSolarCycle(int firstDay){
+    assert(!gallery::status().demo);
+    gallery::setDemo(true);assert(tick());
     for(int day=firstDay;day<firstDay+365;++day){
         auto e=snow::events(day);
         bool rise=false,noon=false,fall=false;
@@ -66,6 +82,7 @@ void checkMeiliCycle(int firstDay){
             const auto t=nowUs+1000LL*ms;
             int sec=gallery::lightTime(day,12345,t);
             assert(sec>=0 && sec<86400 && sec==gallery::lightTime(day,12345,t+gallery::cycleMs*1000LL));
+            if(snow::isNamcha)assert(sec==gallery::demoSecond(snow::namchaSpringDay,ms));
             assert(sec==gallery::demoSecond(day,ms)); // No slow clock quantization.
             if(previous>=0){
                 int step=(sec-previous+86400)%86400;
@@ -79,45 +96,73 @@ void checkMeiliCycle(int firstDay){
         }
         assert(rise && noon && fall && wraps==1);
     }
-    gallery::setDemo(false);assert(gallery::service(nowUs));
-    puts("Meili demo: 365 dates x 1500 ticks, first light, noon, last light and one midnight wrap per 30 seconds passed");
+    gallery::setDemo(false);assert(tick());
+    printf("%s demo: 365 dates x 1500 ticks, first light, noon, last light and one midnight wrap per 30 seconds passed\n",snow::isMeili?"Meili":snow::isNamcha?"Namcha":applied?"Wide":"Close");
+}
+void checkIdleClock(int firstDay){
+    using namespace gallery;
+    assert(!status().demo);
+    for(int d:{0,90,180,270}){
+        int day=firstDay+d;
+        auto t=snow::events(day);
+        int last=-1;
+        for(int second=0;second<86400;second++){
+            const int tick=lightTime(day,second,nowUs);
+            assert(tick>=last && tick<=second && second-tick<10);
+            if(second<=t.morning || second>=t.evening)assert(tick==second);
+            else if(std::abs(second-t.noon)<3*3600)assert(tick==second/10*10);
+            last=tick;
+        }
+    }
 }
 int main(){
     using namespace gallery;
     constexpr int day=snow::defaultDay;
-    // Cold boot starts with the built-in scene during independent file scans.
-    init(true);assert(service(nowUs));check(0,-1);
+    // No NVS APIs are linked for scene selection. A fresh or upgraded board
+    // enters Meili before the first TF check and stays there as files appear.
+    init(true);assert(status().meili && tick());check(2);
     for(auto state:{Card::Checking,Card::Missing,Card::Error}){
-        meiliCard=state;
-        selectMeili();assert(!service(nowUs));check(0,-1);
+        namchaCard=card=closeCard=state;
+        selectNamcha();gallery::select(false);gallery::select(true);
+        assert(!tick());check(2);
     }
-    meiliCard=Card::Ready;assert(service(nowUs));
-    check(2,-1);assert(!status().demo && writes==0);
-    checkMeiliCycle(day);
-    // Setting "wide" on an old board must work until explicitly overwritten
-    // by the newer "scene" key. There is never an implicit NVS migration.
-    card=Card::Ready;
-    legacy=1;init(true);assert(service(nowUs));check(1,-1);
-    legacy=0;init(true);assert(service(nowUs));check(0,-1);
-    legacy=-1;init(true);assert(service(nowUs));check(2,-1);
-    assert(writes==0);
-    card=Card::Missing;
-    gallery::select(true);assert(!service(nowUs));check(2,-1);
-    gallery::select(false);assert(service(nowUs));check(0,0);
-    init(true);assert(!service(nowUs));check(0,0);
-    card=Card::Ready;
-    gallery::select(true);assert(service(nowUs));check(1,1);
-    card=Card::Missing;
-    init(true);assert(service(nowUs));check(0,1);
-    card=Card::Ready;
-    assert(service(nowUs));check(1,1);
-    card=Card::Error;
-    assert(service(nowUs));check(0,1);
-    gallery::select(false);assert(!service(nowUs));check(0,0);
-    card=Card::Ready;
-    assert(!service(nowUs));check(0,0);
-    setDemo(true);assert(service(nowUs));
-    // Locate solar noon without pinning the timeline's easing or tempo.
+    closeCard=card=namchaCard=Card::Ready;
+    assert(!tick());check(2);
+    checkIdleClock(day);checkSolarCycle(day);
+
+    // All TF scenes follow the same fallback path. A transient check can
+    // use the previously verified buffer. Missing, corrupted and recovered
+    // cards can switch without a reboot. The selected peak is session-local.
+    for(int i:{0,1,3}){
+        auto& state=i==3?namchaCard:i==1?card:closeCard;
+        auto pick=[&](){if(i==3)selectNamcha();else gallery::select(i==1);};
+        pick();assert(tick());check(i);
+        checkIdleClock(day);checkSolarCycle(day);
+        state=Card::Checking;assert(!tick());check(i);
+        state=Card::Error;assert(tick());check(2);
+        state=Card::Ready;assert(tick());check(i);
+        state=Card::Missing;assert(tick());check(2);
+        selectMeili();assert(!tick());check(2);
+        state=Card::Ready;assert(!tick());check(2);
+        pick();assert(tick());check(i);
+        setDemo(true);assert(tick());assert(status().demo);
+        init(i!=3);assert(tick());check(2);
+        assert(!status().demo && !snow::animateSun);
+    }
+    puts("All four scenes: four season samples x 86400 s idle timing, one-second twilight/night and ten-second daytime updates, no backwards clock steps");
+    // A file can disappear between a touch event and a frame boundary,
+    // including between observing Ready and acquiring the published bytes.
+    selectNamcha();assert(tick());check(3);
+    gallery::select(false);loseClose=true;assert(tick());check(2);
+    loseClose=false;closeCard=Card::Ready;assert(tick());check(0);
+    gallery::select(true);card=Card::Missing;assert(tick());check(2);
+    card=Card::Ready;assert(tick());check(1);
+    rejectClose=true;gallery::select(false);assert(tick());check(2);
+    rejectClose=false;check(2);
+
+    // Retain the phase of a live demo when changing peaks.
+    gallery::select(false);assert(tick());check(0);
+    setDemo(true);assert(tick());
     const int target=snow::events(day).noon;
     unsigned noonMs=0;
     while(noonMs<cycleMs && demoSecond(day,noonMs)!=target)++noonMs;
@@ -125,28 +170,12 @@ int main(){
     nowUs+=noonMs*1000LL;
     int noon=lightTime(day,12345,nowUs);
     assert(noon==snow::events(day).noon);
-    selectMeili();assert(service(nowUs));check(2,2);
+    selectMeili();assert(tick());check(2);
     assert(lightTime(day,12345,nowUs)==snow::events(day).noon);
     assert(noon!=lightTime(day,12345,nowUs));
-    const auto savedWrites=writes;
-    legacy=1;
-    meiliCard=Card::Checking;assert(!service(nowUs));check(2,2);
-    meiliCard=Card::Error;assert(service(nowUs));check(0,2);
-    init(true);assert(!service(nowUs));check(0,2);
-    meiliCard=Card::Ready;assert(service(nowUs));check(2,2);
-    meiliCard=Card::Missing;assert(service(nowUs));check(0,2);
-    meiliCard=Card::Ready;assert(service(nowUs));check(2,2);
-    assert(savedWrites==writes);
-    legacy=-1;
-    init(true);assert(!service(nowUs));check(2,2);
-    gallery::select(true);assert(service(nowUs));check(1,1);
+    gallery::select(true);assert(tick());check(1);
     assert(noon==lightTime(day,12345,nowUs));
-    setDemo(false);assert(service(nowUs));assert(lightTime(day,12345,nowUs)==12340);
-    meiliCard=Card::Missing;init(true);assert(!service(nowUs));check(1,1);
-    selectMeili();assert(!service(nowUs));check(1,1);
-    meiliCard=Card::Ready;
-    saved=255;init(true);assert(service(nowUs));check(2,255);
-    saved=0;init(false);assert(!service(nowUs));check(2,0);
-    gallery::select(true);assert(service(nowUs));check(1,0);
-    puts("gallery scene: first launch, both NVS formats, independent TF fallback/recovery, disabled NVS, same-day demo site changes passed");
+    setDemo(false);assert(tick());assert(lightTime(day,12345,nowUs)==12345);
+    init(false);assert(tick());check(2);
+    puts("Scene selection: internal Meili on every boot, independent TF fallback and recovery, no NVS writes, null/rejected payloads, same-day demo site changes passed");
 }

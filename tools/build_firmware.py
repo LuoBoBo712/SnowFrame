@@ -17,7 +17,10 @@ APP_BYTES = 0x8E0000
 
 def check_assets(main):
     """Catch missing binaries and LF conversions before invoking the toolchain."""
-    for name, filename in [("wide", "GGINSTALL.BIN"), ("meili", "MEILI30.BIN")]:
+    for name, filename in [("close", "GGCLOSE.BIN"), ("wide", "GGINSTALL.BIN"), ("meili", "MEILI30.BIN")]:
+        public = "GGWIDE.BIN" if name == "wide" else filename
+        if (ROOT/public).read_bytes() != (main/filename).read_bytes():
+            raise ValueError(f"Public scene and board assets differ: {public}")
         meta = (main / f"{name}_meta.h").read_text(encoding="utf-8")
         size = re.search(rf"{name}Size\s*=\s*(\d+)", meta)
         digest = re.search(rf"{name}SHA\[32\]\s*=\s*\{{([^}}]+)\}}", meta)
@@ -40,6 +43,8 @@ def build(work, jobs):
     shutil.copytree(ROOT / "board", source, ignore=shutil.ignore_patterns(
         ".pio", ".vscode", "build", "sdkconfig", "sdkconfig.*.old", "sdkconfig.gongga"))
     check_assets(source / "main")
+    if any(p.name.lower() in ("namcha.bin", "namcha_preview.inc") for p in source.rglob("*")):
+        raise ValueError("Remove private scene resources before a public build")
     env = os.environ.copy()
     env["PLATFORMIO_BUILD_DIR"] = str(work / "build")
     env["PATH"] = str(Path(sys.executable).parent) + os.pathsep + env["PATH"]
@@ -54,9 +59,15 @@ def build(work, jobs):
         raise ValueError("Partition layout changed. Check board/partitions.csv.")
     check_image(files["bootloader.bin"], 0x8000, "bootloader")
     check_image(files["firmware.bin"], APP_BYTES, "firmware")
-    for scene in ("GGINSTALL.BIN", "MEILI30.BIN"):
-        if (source / "main" / scene).read_bytes() not in files["firmware.bin"]:
-            raise ValueError(f"{scene} not embedded in application")
+    app = files["firmware.bin"]
+    if b"SnowFrame Meili 0.53-public" not in app or b"GGIC" in app:
+        raise ValueError("Unexpected build or migration command")
+    if (source / "main" / "MEILI30.BIN").read_bytes() not in app:
+        raise ValueError("Built-in Meili payload missing")
+    for scene in ("GGINSTALL.BIN", "GGCLOSE.BIN"):
+        data = (source / "main" / scene).read_bytes()
+        if data in app or sha256(data).digest() not in app:
+            raise ValueError(f"Check external placement or scene hash for {scene}")
     output = ROOT / "dist" / "payload"
     output.mkdir(parents=True, exist_ok=True)
     for name, data in files.items():

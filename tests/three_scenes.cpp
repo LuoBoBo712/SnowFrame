@@ -11,11 +11,12 @@ int main(int argc,char** argv){
 #endif
  if(argc!=2)return 2;
  const int choice=std::atoi(argv[1]);
+ if(choice==0 && !loadClose())return 2;
  if(choice==2 && !loadEast())return 2;
  if(choice==1){
     alignas(16) static unsigned char widePack[wideSize];
-    auto f=std::fopen("GGWIDE.BIN","rb");
-    if(!f || std::fread(widePack,1,wideSize,f)!=wideSize)return 3;
+    auto f=std::fopen("board/main/GGINSTALL.BIN","rb");
+    if(!f || std::fread(widePack,1,wideSize,f)!=wideSize || std::fgetc(f)!=EOF)return 3;
     std::fclose(f);
     if(!snow::selectWide(true,widePack))return 3;
  }

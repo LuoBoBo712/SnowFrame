@@ -1,0 +1,8 @@
+PASS silent worker: manual start, rapid pause, 5 ms TF pump, elapsed time and resume
+PASS EOF: partial final block and pause at EOF return to Ready without advancing
+PASS shutdown: stop on TF callback or during decode, discard stale start
+PASS output errors: release resources, normal priority, no automatic retry
+PASS seek: silent preset, forward/back, endpoints, paused jump, resume and failed seek rollback
+PASS seek guards: stale track, unknown duration, invalid range, stop while seeking, no restart
+PASS playlist: revisions, filenames, idle/paused selection, active switch, new rate, repeat, wrap and bad entry
+PASS playlist: shuffle previous/next, one-file loops, stop once, bounded failures, interrupted selection

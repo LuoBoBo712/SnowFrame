@@ -16,7 +16,7 @@ void startDevices();
 bool setClock(long long epoch);
 Input input();
 void presented(int q);
-void previewPanel();
+void previewPanel(bool show=true);
 void testPowerKey();
 void rendering(snow::View pose);
 void initDisplay();

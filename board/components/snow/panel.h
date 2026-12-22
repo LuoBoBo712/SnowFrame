@@ -19,10 +19,30 @@ struct Panel {
 class Touch {
     bool active=false,moved=false,open=false;
     int x0=0,y0=0;
-    unsigned down=0,changed=0;
+    unsigned down=0,changed=0,startPhase=0;
+    // A reversible timeline, independent of IMU and display frame rates.
+    // Store linear progress, so a second tap retraces exactly the same curve.
+    unsigned phase(unsigned ms)const{
+        const unsigned age=ms-changed;
+        if(!open)return age>=startPhase?0:startPhase-age;
+        if(age>=lifetime)return 0;
+        if(age>=lifetime-timeoutFade)
+            return (lifetime-age)*transition/timeoutFade;
+        return age>=transition-startPhase?transition:startPhase+age;
+    }
 public:
-    static constexpr unsigned lifetime=12000;
-    void toggle(unsigned ms){open=!(open && ms-changed<lifetime);changed=ms;}
+    static constexpr unsigned lifetime=12000,transition=240,timeoutFade=360;
+    bool showing(unsigned ms)const{return open&&ms-changed<lifetime-timeoutFade;}
+    void toggle(unsigned ms){
+        startPhase=phase(ms);
+        open=!showing(ms);
+        changed=ms;
+    }
+    // Retire completed animations so wrapping the millisecond counter
+    // during a long uptime cannot resurrect an old overlay.
+    void settle(unsigned ms){
+        if(ms-changed>=(open?lifetime:startPhase)){open=false;startPhase=0;}
+    }
     void cancel(){active=false;}
     void sample(bool pressed,int x,int y,unsigned ms){
         if(pressed&&!active){active=true;down=ms;x0=x;y0=y;moved=false;}
@@ -35,9 +55,10 @@ public:
         }
     }
     int alpha(unsigned ms)const{
-        unsigned t=ms-changed;
-        if(!open||t>=lifetime)return 0;
-        return t<200?int(t*255/200):t>lifetime-360?int((lifetime-t)*255/360):255;
+        const unsigned p=phase(ms);
+        constexpr unsigned cube=transition*transition*transition;
+        static_assert(255ULL*cube+cube/2<=0xffffffffULL);
+        return int((p*p*(3*transition-2*p)*255+cube/2)/cube);
     }
 };
 // Renderer only. Call once before dispatching the two strip producers and

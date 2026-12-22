@@ -24,6 +24,13 @@
 *.mp3
 *.bin
 !GGWIDE.BIN
+!/GGCLOSE.BIN
+!/board/main/GGCLOSE.BIN
+**/namcha_preview.inc
+**/NAMCHA.BIN
+**/bench/
+**/inputs/
+**/checks/
 !MEILI30.BIN
 !board/main/GGINSTALL.BIN
 !board/main/MEILI30.BIN

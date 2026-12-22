@@ -12,6 +12,8 @@ struct Reader {
     unsigned objectType,ascSize;
     uint8_t asc[64];             // AudioSpecificConfig (no descriptor header)
     bool open(FILE* file);
+    // Absolute AAC-LC access unit. Re-seek or close the reader on failure.
+    bool seek(uint32_t au,bool (*cancelled)()=nullptr);
     size_t read(uint8_t* out,size_t capacity); // one raw AAC AU, 0 on end/error
     void close();                // does not fclose()
 

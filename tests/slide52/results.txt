@@ -1,0 +1,8 @@
+PASS page 1: enter 260 ms, exit 260 ms, continuous reversals
+PASS page 2: enter 260 ms, exit 260 ms, continuous reversals
+PASS page 3: enter 260 ms, exit 260 ms, continuous reversals
+PASS page 4: enter 260 ms, exit 260 ms, continuous reversals
+PASS drag hold, reverse and release from 481 offsets in both directions per page
+PASS packed vertical strips and row-major horizontal strips, 481 offsets in each direction, covered-strip optimization and invalid inputs
+PASS first and last frames, frozen timestamp, long pause, reset and 64-bit time
+PASS 2108 frames: exact menu, bounded shadow, 480x480 vs 24 strips, guards and immutable cache

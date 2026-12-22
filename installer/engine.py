@@ -6,6 +6,7 @@ import io
 import json
 import os
 import re
+import tempfile
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -14,6 +15,9 @@ import serial
 from serial.tools.list_ports import comports
 from esptool import cmds
 
+VERSION = "0.53"
+MARKER = f"SnowFrame Meili {VERSION}-public".encode("ascii")
+SCENES = ("GGCLOSE.BIN", "GGWIDE.BIN")
 SIZE = 0x1000000
 TABLE = 0x8000
 APP = 0x110000
@@ -51,8 +55,59 @@ def images(folder):
                 d[0] == 233 and d[2:4] == b"\x02\x4f" and d[12:14] == b"\x09\x00"
                 and d[23] == 1 and hashlib.sha256(d[:-32]).digest() == d[-32:],
                 "固件镜像型号、长度或校验码不符。")
-    require(b'SnowFrame TF Gallery 0.32' in data[APP], "固件版本不符。")
+    require(MARKER in data[APP], "固件版本不符，请使用 SnowFrame 公开版。")
+    for name in SCENES:
+        digest = bytes.fromhex(manifest[name])
+        require(len(digest) == 32 and digest in data[APP], name + " 与固件版本不匹配。")
     return data
+
+
+def scenes(folder, source):
+    """Verify both public TF packs before creating anything in the export folder."""
+    manifest = json.loads((folder / "sha256.json").read_text("utf8"))
+    packs = {}
+    for name in SCENES:
+        data = (source / name).read_bytes()
+        require(data and hashlib.sha256(data).hexdigest() == manifest[name],
+                name + " 校验失败，请重新下载。")
+        packs[name] = data
+    return packs
+
+
+def export_scenes(folder, source, destination):
+    """Explicit folder export only. Never write through the serial connection."""
+    packs = scenes(folder, source)
+    require(destination.is_dir(), "请选择已有的文件夹或读卡器中的 TF 卡根目录。")
+    pending = []
+    for name, data in packs.items():
+        path = destination / name
+        if os.path.lexists(path):
+            require(not path.is_symlink() and path.is_file() and
+                    path.stat().st_size == len(data) and path.read_bytes() == data,
+                    name + " 已存在且内容不同，已保留原文件。请先备份并移走它，或另选空目录。")
+        else:
+            pending.append((path, data))
+    for path, data in pending:
+        # Verify before publishing the file. Windows rename refuses an existing
+        # destination, including one created after the conflict check above.
+        with tempfile.NamedTemporaryFile(dir=destination, prefix="sf-", suffix=".tmp",
+                                         delete=False) as staging:
+            tmp = Path(staging.name)
+            try:
+                staging.write(data)
+                staging.flush()
+                os.fsync(staging.fileno())
+                staging.close()
+                require(tmp.read_bytes() == data, "导出校验失败，请检查剩余空间和读卡器。")
+                if os.name == "nt":
+                    tmp.rename(path)
+                else:
+                    os.link(tmp, path)
+                require(path.read_bytes() == data, path.name + " 写入后校验失败。")
+            finally:
+                staging.close()
+                tmp.unlink(missing_ok=True)
+    return len(pending)
 
 
 class Meter(io.StringIO):
@@ -164,13 +219,13 @@ def deploy(device, folder, backups, log, progress):
     progress(94)
 
 
-STATUS = re.compile(rb"gallery status demo=\d far=\d card=(\d) meili=\d meiliCard=(\d)")
+STATUS = re.compile(rb"gallery status demo=\d far=\d card=(\d) meili=\d meiliCard=(\d)"
+                    rb"(?: [a-zA-Z]+=\d)* closeCard=(\d)")
 
 
-def confirm(device, install, log):
-    """Wait for this board's own app. Never overwrite a scene, never touch audio."""
+def confirm(device):
+    """Read the boot receipt only. TF assets are checked again at scene load."""
     end = time.monotonic()+23
-    sent = set()
     state = None
     time.sleep(2)
     while time.monotonic() < end:
@@ -194,26 +249,18 @@ def confirm(device, install, log):
                     if not row:
                         continue
                     state = tuple(map(int, row.groups()))
-                    if not install:
-                        return "画框已启动，已跳过 TF 场景安装。"
-                    if state == (1, 1):
-                        return "画框已启动，三个雪山视角均可用。"
                     if 0 in state:
                         continue
-                    for n, cmd in enumerate((b"GGI\n", b"GGJ\n")):
-                        if state[n] == 2 and n not in sent:
-                            log("尝试添加" + ("贡嘎远景" if n == 0 else "梅里雪山") + "…")
-                            port.write(cmd)
-                            sent.add(n)
-                    if sent and time.monotonic() > end-12:
-                        break
-                    if not sent:
-                        break
-                if state:
-                    break
+                    wide, meili, close = state
+                    if meili != 1:
+                        return "画框已启动，内置梅里场景异常。请核对版本与画面。"
+                    if wide == close == 1:
+                        return "梅里雪山已启动，检测到两个贡嘎场景文件。左滑可切换，加载时会校验文件。"
+                    if 3 in (wide, close):
+                        return "梅里雪山已启动。请备份并检查 TF 卡上的贡嘎场景文件，文件大小或读取状态异常。"
+                    return "梅里雪山已启动。需要更多视角时，可用读卡器和「导出 TF 场景」添加贡嘎近景与远景。"
         except serial.SerialException:
             time.sleep(.5)
     if state:
-        return "画框已启动。部分 TF 场景不可用，请检查 FAT32 卡及同名文件。"
+        return "画框已启动，TF 卡状态仍待确认。请查看左滑菜单。"
     return "固件校验通过，未收到启动回执。请检查画面或按复位键重启。"
-

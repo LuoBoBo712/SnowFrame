@@ -1,6 +1,6 @@
 idf_component_register(SRCS "app.cpp" "gallery.cpp" "scenecard.cpp" "devices.cpp" "display.cpp" "settings.cpp" "provision.cpp" "music.cpp" "audio_out.cpp" "decoder.cpp" "m4a.cpp"
     INCLUDE_DIRS "." "esp_codec/include" "esp_codec/include/decoder" "esp_codec/include/decoder/impl"
-    EMBED_FILES "GGINSTALL.BIN" "MEILI30.BIN"
+    EMBED_FILES "MEILI30.BIN"
     REQUIRES snow mbedtls esp_driver_gpio esp_driver_spi esp_driver_i2c esp_lcd esp_wifi esp_event nvs_flash esp_psram lwip esp_netif esp_hw_support esp_timer sdmmc fatfs esp_driver_sdmmc esp_driver_i2s)
 target_compile_options(${COMPONENT_LIB} PRIVATE -O3)
 

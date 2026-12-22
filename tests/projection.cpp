@@ -2,6 +2,7 @@
 // Run via projection.py. The output directory is the process working directory.
 #include "frame.h"
 #include "../board/main/meili_meta.h"
+#include "../board/main/close_meta.h"
 #include "../board/main/sensors.h"
 #include "../board/main/follow.h"
 #include <algorithm>
@@ -23,10 +24,19 @@ Pixel tile[area+guard*2], front[count], frame[count];
 unsigned char rgb[3*count];
 int second=snow::demoSecond, day=snow::defaultDay;
 bool fog=true,restDemo=false;
+static bool loadClose(){
+    alignas(16) static unsigned char file[closeSize];
+    auto name=std::getenv("CLOSE_PACK");
+    FILE* f=std::fopen(name?name:"board/main/GGCLOSE.BIN","rb");
+    if(!f)return false;
+    bool ok=std::fread(file,1,sizeof file,f)==sizeof file && std::fgetc(f)==EOF;
+    std::fclose(f);
+    return ok&&snow::selectClose(file);
+}
 static bool loadEast(){
     alignas(16) static unsigned char file[meiliSize];
     auto name=std::getenv("MEILI_PACK");
-    FILE* f=std::fopen(name?name:"MEILI30.BIN","rb");
+    FILE* f=std::fopen(name?name:"board/main/MEILI30.BIN","rb");
     if(!f)return false;
     bool ok=std::fread(file,1,sizeof file,f)==sizeof file && std::fgetc(f)==EOF;
     std::fclose(f);
@@ -152,8 +162,9 @@ void movie(int total){
 }
 int main(int argc,char** argv){
     int frames=0;
+    bool meili=false;
     for(int i=1;i<argc;++i){
-        if(!std::strcmp(argv[i],"--meili")){if(!loadEast())fail("selectMeili");}
+        if(!std::strcmp(argv[i],"--meili"))meili=true;
         else if(!std::strcmp(argv[i],"--return"))restDemo=true;
         else if(!std::strcmp(argv[i],"--no-clouds"))fog=false;
         else if(!std::strcmp(argv[i],"--second")&&i+1<argc)second=std::atoi(argv[++i]);
@@ -162,6 +173,7 @@ int main(int argc,char** argv){
         else fail("unsupported argument");
     }
     if(second<0||second>=86400||frames<0||frames==1)fail("invalid time or frame count");
+    if(meili?!loadEast():!loadClose())fail("scene pack");
     if(frames)movie(frames);else check();
     return 0;
 }

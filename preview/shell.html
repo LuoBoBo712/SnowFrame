@@ -65,20 +65,34 @@ figure:fullscreen,figure.expanded{position:fixed;inset:0;width:100vw;height:100d
 body.demo #lighting{color:var(--sand);background:#f3b67915;border-color:#e6b27a55}
 body.demo #zone{color:var(--sand)}
 body.demo .times button[aria-pressed=true]{background:transparent;color:#b3c0ce}
-#menu{position:absolute;inset:0;background:#071320;touch-action:none;user-select:none;overflow:hidden}
-#menu img{pointer-events:none;position:absolute;inset:0;width:100%;height:100%}
-#menu button{position:absolute;min-height:0;left:5.833%;width:88.334%;height:21.667%;border-radius:4.4cqw;background:transparent}
-#menu button:hover{background:#c5e8ff09}
-#menu #close{left:77.3%;top:0;width:22.7%;height:15.833%;border-radius:99px}
+#menu{position:absolute;inset:0;background:#071320;padding:0 5.833cqw;touch-action:none;user-select:none;overflow:hidden;display:flex;flex-direction:column;box-shadow:0 0 2.5cqw #02091580;will-change:transform}
+#menu.moving{pointer-events:none}
 #menu button:focus-visible{outline-offset:-4px}
-#meili{top:16.667%}#near{top:40%}#far{top:63.333%}
-#menu #switch{top:58.333%;height:24.583%}
-#menu .back{top:85%;height:13%}
-#menu[data-side="left"]{animation:openLeft .17s ease-out}
-#menu[data-side="right"]{animation:openRight .17s ease-out}
-@keyframes openLeft{from{opacity:.35;transform:translateX(-18%)}}
-@keyframes openRight{from{opacity:.35;transform:translateX(18%)}}
-@media(prefers-reduced-motion:reduce){#menu[data-side]{animation:none}}
+#menu h2{font-weight:520;display:flex;align-items:center;gap:3.5cqw;margin:0;font-size:6.4cqw;line-height:17.9cqw;padding-left:1.5cqw}
+#menu #close{position:absolute;right:5.8cqw;top:4.1cqw;border-radius:100%;width:11cqw;height:11cqw;min-height:0;background:#102336}
+#menu #close svg{height:6cqw;width:6cqw}
+#menu .back{font-size:4cqw;line-height:1;color:#99afc5;position:absolute;bottom:3cqw;width:60cqw;left:20cqw;height:11cqw;min-height:0}
+#menu .back svg{height:6cqw;width:6cqw}
+#subtitle{font-size:4cqw;color:#b7c3ce;font-weight:430}
+#menu .card{background:#102336;border:2px solid transparent;min-height:0;width:100%;border-radius:5cqw;text-align:left;font-size:5.6cqw;display:flex;align-items:center;gap:3.5cqw}
+#menu .card[aria-pressed=true]{border-color:var(--sand);background:#27272b}
+#menu .card:hover,#menu #close:hover{background:#1b3043}
+#menu .card small{display:block;font-size:3.9cqw;color:#acbfd0;margin-top:0.65cqw}
+#menu .card span{flex:auto;line-height:1.35;letter-spacing:.01em}
+#menu .card canvas{width:27cqw;height:16.5cqw;border-radius:3.4cqw}
+#menu .card>svg{width:7.6cqw;height:7.6cqw;color:#7990a5}
+#menu .card[aria-pressed=true]>svg{color:var(--sand)}
+#menu .card[aria-pressed=false] path{display:none}
+#peaks .card{height:20.4cqw;padding:1.5cqw 4cqw 1.5cqw 1.7cqw;margin-bottom:2cqw}
+#menu #switch{padding:4.5cqw;height:24.58cqw}
+#switch i{box-sizing:content-box;display:flex;background:#344b60;border-radius:10cqw;padding:.83cqw;width:15.8cqw}
+#switch i:before{content:'';width:8.33cqw;height:8.33cqw;background:#f2f8fc;border-radius:100%}
+#switch[aria-checked=true] i{background:var(--sand);justify-content:flex-end}
+#switch[aria-checked=true] i:before{background:#091620}
+#timeline{display:flex;height:36.9cqw;margin:0 0 3.75cqw;border-radius:4.58cqw;overflow:hidden;gap:2px}
+#timeline span{flex:1;min-width:0;position:relative;}
+#timeline canvas{position:absolute;width:100%;height:100%}
+#timeline b{position:absolute;inset:0;display:flex;justify-content:center;align-items:flex-end;background:linear-gradient(transparent 30%,#030a17bf);font-size:4.16cqw;font-weight:500;padding-bottom:2.5cqw;}
 @media(max-width:415px),(max-height:570px) and (orientation:landscape){.modes button{font-size:12px;padding:0 9px;gap:6px}.modes button span{font-size:11px}}
 @media(max-width:335px){.modes button span{display:none}}
 .times button{padding-inline:2px;gap:4px;white-space:nowrap}
@@ -97,27 +111,26 @@ body.demo .times button[aria-pressed=true]{background:transparent;color:#b3c0ce}
 </div>
 </header>
 <figure id="stage"><div class="face">
-<canvas id="screen" width="480" height="480" tabindex="0" aria-labelledby="peak label" aria-description="拖动或按方向键模拟倾斜，轻点或按空格查看时钟天气。触屏快速右滑或按 L 查看演示，左滑或按 M 选择雪山。"></canvas>
+<canvas id="screen" width="480" height="480" tabindex="0" aria-labelledby="peak label" aria-description="拖动或按方向键模拟倾斜，轻点或按空格查看时钟天气。从左边缘向右拖动或按 L 查看演示，从右边缘向左拖动或按 M 选择雪山。"></canvas>
 <div role="status" id="notice">正在加载山体…</div>
 <section id="menu" role="dialog" aria-labelledby="menuTitle" hidden>
-  <h2 id="menuTitle" hidden></h2>
-  <img alt="" data-page="meili" src="data:image/png;base64,%%meili%%" hidden>
-  <img alt="" data-page="meili-on" src="data:image/png;base64,%%meili-demo-on%%" hidden>
-  <img alt="" data-page="meili-off" src="data:image/png;base64,%%meili-demo-off%%" hidden>
-  <img alt="" data-page="near" src="data:image/png;base64,%%near%%" hidden>
-  <img alt="" data-page="far" src="data:image/png;base64,%%far%%" hidden>
-  <img alt="" data-page="on" src="data:image/png;base64,%%demo-on%%" hidden>
-  <img alt="" data-page="off" src="data:image/png;base64,%%demo-off%%" hidden>
-  <button id="close" aria-label="关闭菜单"></button>
+  <h2><span id="menuTitle"></span><span id="subtitle"></span></h2>
+  <button id="close" aria-label="关闭菜单"><svg viewBox="0 0 24 24"><path d="M5 5l14 14M19 5 5 19"/></svg></button>
   <div id="demoMenu" hidden>
-    <button id="switch" role="switch" aria-checked="false" aria-label="演示模式，30 秒看一天，循环播放"></button>
-    <button class="back" aria-label="左滑返回"></button>
+    <div id="timeline" aria-hidden="true">
+      <span><canvas width="216" height="360"></canvas><b>日出</b></span>
+      <span><canvas width="216" height="360"></canvas><b>正午</b></span>
+      <span><canvas width="216" height="360"></canvas><b>日落</b></span>
+      <span><canvas width="216" height="360"></canvas><b>星夜</b></span>
+    </div>
+    <button id="switch" class="card" role="switch" aria-checked="false"><span>演示模式<small>30 秒看一天，循环播放</small></span><i aria-hidden="true"></i></button>
+    <button class="back"><svg viewBox="0 0 24 24"><path d="M22 12H2m7-7-7 7 7 7"/></svg>左滑返回</button>
   </div>
   <div id="peaks" hidden>
-    <button id="meili" aria-label="梅里雪山，卡瓦格博东坡，明永冰川" aria-pressed="true" aria-keyshortcuts="1"></button>
-    <button id="near" aria-label="贡嘎近景，内置" aria-pressed="false" aria-keyshortcuts="2"></button>
-    <button id="far" aria-label="贡嘎远景，TF 卡" aria-keyshortcuts="3" aria-pressed="false"></button>
-    <button class="back" aria-label="右滑返回"></button>
+    <button id="meili" class="card" aria-pressed="true" aria-keyshortcuts="1"><canvas width="270" height="165"></canvas><span>梅里雪山<small>明永冰川 · 内置</small></span><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="11"/><path d="m6 12 4 4 8-8"/></svg></button>
+    <button id="near" class="card" aria-pressed="false" aria-keyshortcuts="2"><canvas width="270" height="165"></canvas><span>贡嘎近景<small>主峰 · TF 卡</small></span><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="11"/><path d="m6 12 4 4 8-8"/></svg></button>
+    <button id="far" class="card" aria-pressed="false" aria-keyshortcuts="3"><canvas width="270" height="165"></canvas><span>贡嘎远景<small>山脊 · TF 卡</small></span><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="11"/><path d="m6 12 4 4 8-8"/></svg></button>
+    <button class="back">右滑返回<svg viewBox="0 0 24 24"><path d="M2 12h20m-7-7 7 7-7 7"/></svg></button>
   </div>
 </section></div>
 <button id="exit" type="button" aria-label="退出全屏"><svg viewBox="0 0 24 24"><path d="M3 9h6V3m6 0v6h6m0 6h-6v6m-6 0v-6H3"/></svg></button>
@@ -143,7 +156,7 @@ body.demo .times button[aria-pressed=true]{background:transparent;color:#b3c0ce}
 <button id="evening" data-min=""><svg viewBox="0 0 24 24"><path d="M2 18h20M6 21h12M5 15a7 7 0 1 1 14 0M2 11H1m22 0h-1M12 6V1m-2 3 2 2 2-2"/></svg><span>暮色</span></button>
 <button data-min="1230"><svg viewBox="0 0 24 24"><path d="M20.7 15A9 9 0 0 1 9 3.3 9.2 9.2 0 1 0 20.7 15Z"/></svg>夜晚</button>
 </div>
-<p class="help" id="hint">拖动模拟倾斜，松手回中。轻点查看时钟和天气。</p>
+<p class="help" id="hint">拖动模拟倾斜，轻点查看时钟。从左右边缘向内拖出菜单。</p>
 </footer>
 </main>
 <script>
@@ -161,9 +174,10 @@ const peaks={
   far:['贡嘎雪山','贡嘎主峰 · 远景']
 };
 let demo=false,view='',begin=0,manualMinute=+sun.value,lightSecond=manualMinute*60;
-let currentMenu='',touch=null,blockTap=false;
+let currentMenu='',touch=null,blockTap=false,drawer=null,exitTimer=0;
+const strips={};
 const menu=$('menu');
-const baseHint='拖动模拟倾斜，松手回中。轻点查看时钟和天气。';
+const baseHint='拖动模拟倾斜，轻点查看时钟。从左右边缘向内拖出菜单。';
 function hints(){
   $('hint').textContent=clock?'杭州天气与电量为示意数据，轻点收起。':
       demo?'30 秒循环播放一天的光照。拖动时间轴可退出演示。':baseHint;
@@ -200,29 +214,87 @@ function togglePanel(){
   $('weather').setAttribute('aria-pressed',clock);hints();
 }
 $('weather').onclick=togglePanel;
-function openMenu(id){
-  if(!wasm)return;
-  if(currentMenu===id){closeMenu();return}
-  if(clock)togglePanel();
-  holding=null;keyHeld=false;alpha=0;recenter=x=y=dx=dy=0;
+// Generate all thumbnails from the same three public scene packs.
+function makeThumbnails(){
+  const source=document.createElement('canvas');
+  source.width=source.height=480;
+  const surface=source.getContext('2d');
+  for(const id of Object.keys(peaks)){
+    if(!(id==='meili'?wasm.selectMeili():wasm.selectWide(+(id==='far'))))
+      throw Error('Missing public scene '+id);
+    strips[id]=[wasm.lightMinute(0),wasm.lightMinute(1),wasm.lightMinute(2),21*60].map((minute,i)=>{
+      const p=wasm.draw(0,0,0,minute*60,0,0);
+      surface.putImageData(new ImageData(new Uint8ClampedArray(wasm.memory.buffer,p,480*480*4),480,480),0,0);
+      const patch=document.createElement('canvas');
+      patch.width=216;patch.height=360;
+      patch.getContext('2d').drawImage(source,132,58,216,360,0,0,216,360);
+      if(i===(id==='meili'?0:2))
+        $(id).querySelector('canvas').getContext('2d').drawImage(source,60,85,360,220,0,0,270,165);
+      return patch;
+    });
+  }
+}
+function setSheet(id){
+  clearTimeout(exitTimer);
   const light=id==='lighting';
-  const state=light?(view==='meili'?'meili-':'')+(demo?'on':'off'):view;
-  menu.querySelectorAll('img').forEach(img=>img.hidden=img.dataset.page!==state);
-  currentMenu=id;
-  $('lighting').setAttribute('aria-expanded',light);
-  $('models').setAttribute('aria-expanded',!light);
+  if(light)document.querySelectorAll('#timeline canvas').forEach((target,i)=>{
+    target.getContext('2d').drawImage(strips[view][i],0,0);
+  });
   $('menuTitle').textContent=light?'光照演示':'选择雪山';
+  $('subtitle').textContent=light?peaks[view][0]:'';
   $('demoMenu').hidden=!light;$('peaks').hidden=light;
-  menu.dataset.side=light?'left':'right';
-  menu.hidden=false;c.inert=true;
-  $('close').focus({preventScroll:true});
+  menu.hidden=false;
+}
+function position(id,shown,ms=0){
+  menu.style.transition=ms?'transform '+ms+'ms cubic-bezier(.18,.66,.36,1)':'none';
+  menu.style.transform='translateX('+((id==='lighting'?-1:1)*(1-shown)*100)+'%)';
+}
+function commitSheet(id,open,from,focus=true){
+  drawer=null;touch=null;clearTimeout(exitTimer);
+  const ms=reduced?0:Math.abs(+open-from)===1?260:Math.round(90+168*Math.abs(+open-from));
+  currentMenu=open?id:'';
+  for(const name of ['lighting','models'])$(name).setAttribute('aria-expanded',name===currentMenu);
+  c.inert=open;
+  if(open){
+    if(clock){clock=false;alpha=0;$('weather').setAttribute('aria-pressed',false);hints()}
+    holding=null;keyHeld=false;recenter=x=y=dx=dy=0;
+    if(focus)$('close').focus({preventScroll:true});
+  }else if(focus)c.focus({preventScroll:true});
+  changed=true;
+  menu.classList.add('moving');
+  position(id,+open,ms);
+  exitTimer=setTimeout(()=>{
+    menu.classList.remove('moving');
+    menu.hidden=!open;
+  },ms);
+}
+function openMenu(id){
+  if(!wasm||!view)return;
+  if(currentMenu===id){closeMenu();return}
+  setSheet(id);position(id,0);
+  void menu.offsetHeight;
+  commitSheet(id,true,0);
 }
 function closeMenu(focus=true){
-  if(!currentMenu)return;
-  currentMenu='';menu.hidden=true;c.inert=false;touch=null;
-  for(const name of ['lighting','models'])$(name).setAttribute('aria-expanded',false);
-  if(focus)c.focus({preventScroll:true});
-  changed=true;
+  if(currentMenu)commitSheet(currentMenu,false,1,focus);
+}
+function beginDrawer(id,closing,origin){
+  setSheet(id);
+  menu.classList.add('moving');
+  drawer={id,closing,origin,shown:+closing};
+}
+function dragDrawer(u){
+  const d=drawer;
+  d.shown=Math.min(1,Math.max(0,+d.closing+(d.id==='lighting'?u:-u)));
+  position(d.id,d.shown);
+}
+function endDrawer(cancel){
+  if(!drawer)return;
+  const {id,closing,origin,shown}=drawer;
+  const distance=closing?1-shown:shown;
+  const room=(id==='lighting')!==closing?1-origin:origin;
+  const goal=!cancel&&(distance>=.4||(room<.4&&distance>=.1&&room-distance<=10/480));
+  commitSheet(id,closing!==goal,shown);
 }
 function selectView(id){
   if(!wasm||!Object.hasOwn(peaks,id))return false;
@@ -254,25 +326,35 @@ $('models').onclick=()=>openMenu('models');
 $('close').onclick=()=>closeMenu();
 document.querySelectorAll('.back').forEach(b=>b.onclick=()=>closeMenu());
 menu.addEventListener('pointerdown',e=>{
-  if(e.isPrimary){blockTap=false;touch={id:e.pointerId,x:e.clientX,y:e.clientY,button:e.target.closest("button")}}
-});
-menu.addEventListener('pointercancel',()=>{touch=null});
-menu.addEventListener('pointerup',e=>{
-  if(!touch||touch.id!==e.pointerId)return;
-  const u=e.clientX-touch.x,v=e.clientY-touch.y;
-  const button=touch.button;
-  touch=null;
-  blockTap=Math.hypot(u,v)>15;
-  if(Math.abs(u)>menu.clientWidth*.17&&Math.abs(u)>1.5*Math.abs(v)&&
-      (currentMenu==='lighting'?u<0:u>0)){
-    e.preventDefault();closeMenu();
-  }else if(e.pointerType==='touch'&&button&&!blockTap){
-    // Some touch browsers omit synthetic clicks immediately after a swipe.
-    // Handle release here and absorb a delayed compatibility click below.
-    e.preventDefault();button.click();
+  if(e.isPrimary&&currentMenu&&e.button===0){
+    blockTap=false;
+    touch={id:e.pointerId,x:e.clientX,y:e.clientY};
   }
 });
-// A swipe beginning on the large switch must not toggle it on release.
+menu.addEventListener('pointermove',e=>{
+  if(!touch||touch.id!==e.pointerId||!currentMenu)return;
+  const u=e.clientX-touch.x,v=e.clientY-touch.y;
+  if(!drawer && Math.abs(u)>=menu.clientWidth*.025 && Math.abs(u)>=2*Math.abs(v) &&
+     (currentMenu==='lighting'?u<0:u>0)){
+    menu.setPointerCapture(e.pointerId);
+    beginDrawer(currentMenu,true,(touch.x-c.getBoundingClientRect().left)/c.clientWidth);
+    blockTap=true;
+  }
+  if(drawer)dragDrawer(u/c.clientWidth);
+});
+menu.onpointercancel=menu.onlostpointercapture=menu.onpointerup=e=>{
+  // A touch starts with implicit capture on a child card. Transferring
+  // capture to the sheet emits a bubbling lostcapture from that child.
+  if(e.type==='lostpointercapture'&&e.target!==menu)return;
+  if(!touch||touch.id!==e.pointerId)return;
+  const u=e.clientX-touch.x,v=e.clientY-touch.y;
+  touch=null;
+  blockTap=!!drawer||Math.hypot(u,v)>menu.clientWidth*.025;
+  if(drawer){
+    if(e.type==='pointerup')dragDrawer(u/c.clientWidth);
+    endDrawer(e.type!=='pointerup');
+  }
+};
 menu.addEventListener('click',e=>{
   if(!currentMenu||(blockTap&&e.detail)){e.preventDefault();e.stopImmediatePropagation()}
 },true);
@@ -280,27 +362,34 @@ function release(){
   recenter=performance.now()+200;rx=x;ry=y;dx=x;dy=y;
 }
 c.onpointerdown=e=>{
-  if(holding||e.button!==0)return;
+  if(holding||currentMenu||e.button!==0||!wasm||!e.isPrimary)return;
   c.setPointerCapture(e.pointerId);
   recenter=0;dx=x;dy=y;
-  holding={id:e.pointerId,x:e.clientX,y:e.clientY,at:performance.now(),moved:false,ox:x,oy:y};
+  holding={id:e.pointerId,x:e.clientX,y:e.clientY,at:performance.now(),moved:false,ox:x,oy:y,
+           origin:(e.clientX-c.getBoundingClientRect().left)/c.clientWidth};
 };
 c.onpointermove=e=>{
   if(!holding||holding.id!==e.pointerId)return;
   const u=e.clientX-holding.x,v=e.clientY-holding.y;
-  if(!holding.moved&&Math.hypot(u,v)<5)return;
-  holding.moved=true;const scale=c.clientWidth*.30;
-  dx=clip(holding.ox+u/scale);dy=clip(holding.oy+v/scale);
+  const w=c.clientWidth;
+  if(!holding.moved&&Math.hypot(u,v)<w*.025)return;
+  if(!holding.moved&&Math.abs(u)>=w*.025&&Math.abs(u)>=2*Math.abs(v)){
+    if(holding.origin<=.19&&u>0)beginDrawer('lighting',false,holding.origin);
+    if(holding.origin>=.81&&u<0)beginDrawer('models',false,holding.origin);
+  }
+  holding.moved=true;
+  if(drawer){dragDrawer(u/w);return}
+  dx=clip(holding.ox+u/(w*.30));dy=clip(holding.oy+v/(w*.30));
 };
 c.onpointercancel=c.onlostpointercapture=c.onpointerup=e=>{
   if(!holding||holding.id!==e.pointerId)return;
   const u=e.clientX-holding.x,v=e.clientY-holding.y,elapsed=performance.now()-holding.at;
-  const swipe=e.type==='pointerup'&&e.pointerType==='touch'&&elapsed<450&&
-      Math.abs(u)>Math.max(52,c.clientWidth*.21)&&Math.abs(u)>Math.abs(v)*1.85;
-  const tap=e.type==='pointerup'&&!holding.moved&&Math.hypot(u,v)<7&&elapsed<450;
+  const tap=e.type==='pointerup'&&!holding.moved&&Math.hypot(u,v)<c.clientWidth*.025&&elapsed<450;
   holding=null;
-  if(swipe)openMenu(u>0?'lighting':'models');
-  else{release();if(tap)togglePanel()}
+  if(drawer){
+    if(e.type==='pointerup')dragDrawer(u/c.clientWidth);
+    endDrawer(e.type!=='pointerup');
+  }else{release();if(tap)togglePanel()}
 };
 let hide;
 function showExit(){stage.classList.add('awake');clearTimeout(hide);hide=setTimeout(()=>stage.classList.remove('awake'),1900)}
@@ -340,7 +429,7 @@ window.addEventListener('keydown',e=>{
   }
 });
 window.addEventListener('keyup',e=>{if(keyHeld&&Object.hasOwn(arrows,e.key)){keyHeld=false;release()}});
-window.addEventListener('blur',()=>{holding=null;keyHeld=false;release()});
+window.addEventListener('blur',()=>{holding=null;touch=null;keyHeld=false;endDrawer(true);release()});
 function frame(t){
   const ms=Math.min(55,Math.max(1,t-last));last=t;
   if(currentMenu){requestAnimationFrame(frame);return}
@@ -380,8 +469,11 @@ async function boot(){
   wasm=scene.instance.exports;
   const asset=Uint8Array.from(atob('%%WIDE%%'),ch=>ch.charCodeAt(0));
   new Uint8Array(wasm.memory.buffer,wasm.payload(),asset.byteLength).set(asset);
+  const closePack=Uint8Array.from(atob('%%CLOSE%%'),ch=>ch.charCodeAt(0));
+  new Uint8Array(wasm.memory.buffer,wasm.closePayload(),closePack.byteLength).set(closePack);
   const eastPack=Uint8Array.from(atob('%%EAST%%'),ch=>ch.charCodeAt(0));
   new Uint8Array(wasm.memory.buffer,wasm.meiliPayload(),eastPack.byteLength).set(eastPack);
+  makeThumbnails();
   if(!selectView('meili'))throw Error('Meili renderer initialization failed');
   $('notice').textContent='';frame(performance.now());
 }

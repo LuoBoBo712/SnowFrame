@@ -23,7 +23,8 @@ portMUX_TYPE lock=portMUX_INITIALIZER_UNLOCKED;
 Input latest{};
 snow::View displayPose{};
 std::atomic<int> onScreen{0};
-std::atomic<bool> preview{false},testToggle{false};
+std::atomic<int> preview{0};
+std::atomic<bool> testToggle{false};
 volatile bool pending=false;
 void IRAM_ATTR onTouch(void*){pending=true;}
 bool attach(uint8_t address,i2c_master_dev_handle_t& device){
@@ -315,7 +316,8 @@ void sampleTask(void*){
             ESP_LOGI(tag,"gravity image_cw=%d",90*gravity.q);
         }
         if(active)rotation::touch(x,y,gravity.q);
-        prefs::clockShown(touch.alpha(ms)>0);
+        touch.settle(ms);
+        prefs::clockShown(touch.showing(ms)&&touch.alpha(ms)>0);
         prefs::sample(ms,valid,active,multiple,x,y);
         auto gesture=prefs::action();
         if(gesture==prefs::Action::Open){
@@ -326,10 +328,12 @@ void sampleTask(void*){
             ESP_LOGI(tag,"touch long press: IMU recenter");
         }else if(gesture==prefs::Action::Tap){
             touch.toggle(ms);
-            ESP_LOGI(tag,"touch panel %s",touch.alpha(ms+1)?"open":"closed");
+            ESP_LOGI(tag,"touch panel %s",touch.showing(ms)?"opening":"closing");
         }
-        if(preview.exchange(false)&&!policy.asleep&&!touch.alpha(ms)&&prefs::canPreview())
-            touch.toggle(ms);
+        // The two USB preview commands share the normal tap timeline.
+        const int show=preview.exchange(0);
+        if(show && !policy.asleep && gesture==prefs::Action::None && prefs::canPreview()
+           && ((show>0)!=touch.showing(ms)))touch.toggle(ms);
         state.q=gravity.q;
         state.battery=supply.percent;
         state.external=supply.external;
@@ -351,7 +355,7 @@ void sampleTask(void*){
 }
 }
 void testPowerKey(){testToggle.store(true);}
-void previewPanel(){preview.store(true);}
+void previewPanel(bool show){preview.store(show?1:-1);}
 void rendering(snow::View pose){
     portENTER_CRITICAL(&lock);displayPose=pose;portEXIT_CRITICAL(&lock);
 }

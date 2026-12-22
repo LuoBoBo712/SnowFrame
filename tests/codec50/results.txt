@@ -1,0 +1,10 @@
+PASS fixture-44100-2.wav: 397037 frames, 12 seeks, PCM matches sequential decode
+PASS fixture-44100-2.flac: 397037 frames, 12 seeks, PCM matches sequential decode
+PASS fixture-44100-2-vbr.mp3: 397037 frames, 12 seeks, PCM matches sequential decode
+PASS fixture-44100-2-cbr.mp3: 398592 frames, 12 seeks, PCM matches sequential decode
+PASS fixture-22050-1.wav: 198587 frames, 12 seeks, PCM matches sequential decode
+PASS fixture-22050-1.flac: 198587 frames, 12 seeks, PCM matches sequential decode
+PASS fixture-22050-1-vbr.mp3: 198587 frames, 12 seeks, PCM matches sequential decode
+PASS fixture-22050-1-cbr.mp3: 199872 frames, 12 seeks, PCM matches sequential decode
+PASS MP3 index: 77 offsets, no temporary seek table retained
+PASS long-vbr.mp3: 5666850 frames, 12 seeks, PCM matches sequential decode

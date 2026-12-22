@@ -62,25 +62,117 @@ struct CaptionCache {
             a.fallback==b.fallback && a.daylight==b.daylight &&
             !strncmp(a.city,b.city,sizeof(a.city));
     }
+    // Written by the render owner before publishing a frame. Keep these
+    // small tables next to the strip counts, off the shared flash bus.
+    static constexpr unsigned mask=0x07e0f81fu;
+    Pixel inks[4]={white,muted,gold,lowPower};
+    unsigned weighted[32*4];
+    void prepareInks(){
+        for(unsigned i=0;i<32*4;i++)
+            weighted[i]=((unsigned(inks[i&3])*0x10001u)&mask)*(i>>2);
+    }
     void dot(int x,int y,Pixel c,int alpha){
         int group=x/strip,n=sizes[group];
-        if(n>=maxDots){ready=false;return;}
         unsigned ink=c==lowPower?3u:c==gold?2u:c==muted?1u:0u;
         unsigned pos=y*strip+x%strip;
-        dots[group*maxDots+n]=pos|(ink<<14)|(unsigned(alpha)<<16);
+        unsigned* row=dots+group*maxDots;
+        // The top byte indexes a premultiplied ink for anti-aliased edges,
+        // or stores 128 + run length for the opaque body. Preserve command
+        // order and the original coverage byte for both fade directions.
+        unsigned code=((unsigned(alpha)+4)>>3)*4+ink;
+        if(alpha>=252){
+            if(alpha==255 && n>0){
+                unsigned prev=row[n-1];
+                if((prev>>31) && (prev>>24)<255 && ((prev>>16)&255)==255 && ((prev>>14)&3)==ink &&
+                   (prev&16383u)+((prev>>24)&127)==pos){
+                    row[n-1]=prev+(1u<<24);
+                    return;
+                }
+            }
+            code=129;
+        }
+        if(n>=maxDots){ready=false;return;}
+        row[n]=pos|(ink<<14)|(unsigned(alpha)<<16)|(code<<24);
         sizes[group]=n+1;
     }
+    // One byte for a distance in strip pixels, one for a coverage code or
+    // whole-ink span. 0xff in the distance byte marks a new absolute offset.
+    // Keep the original records for intermediate opacity (true 8-bit alpha).
+    static constexpr int maxWords=1024;
+    unsigned short *small=nullptr;
+    unsigned short count[strips]={};
+    void compact(){
+        if(!small||!ready)return;
+        for(int group=0;group<strips;++group){
+            unsigned last=0,used=0;
+            unsigned short* dst=small+group*maxWords;
+            const unsigned* row=dots+group*maxDots;
+            for(int i=0;i<sizes[group];++i){
+                const unsigned cmd=row[i], pos=cmd&16383, dx=pos-last;
+                unsigned code=cmd>>24;
+                const unsigned n=code>=128?code-128:0, ink=(cmd>>14)&3;
+                const unsigned extra=n?(n-1)/32:0;
+                if(used+(dx<255?1:2)+extra>maxWords){used=0;break;}
+                if(n)code=128+4*((n>32?32:n)-1)+ink;
+                dst[used++]=((dx<255?dx:255)<<8)|code;
+                if(dx>=255)dst[used++]=pos;
+                for(unsigned j=32;j<n;j+=32){
+                    unsigned span=n-j>32?32:n-j;
+                    dst[used++]=(32<<8)|128|((span-1)<<2)|ink;
+                }
+                last=pos+extra*32;
+            }
+            count[group]=used;
+        }
+    }
+#ifdef __XTENSA__
+    __attribute__((section(".iram1.paneltext"),noinline))
+#endif
+    void stamp(Pixel* p,int group)const{
+        const auto* it=small+group*maxWords;
+        const auto* end=it+count[group];
+        unsigned pos=0;
+        while(it<end){
+            const unsigned cmd=*it++,code=cmd&255,dx=cmd>>8;
+            pos=dx==255?*it++:pos+dx;
+            Pixel* dst=p+pos;
+            if(code&128){
+                Pixel c=inks[code&3];
+                const unsigned len=1+((code&127)>>2);
+                for(unsigned i=0;i<len;i++)dst[i]=c;
+            }else{
+                unsigned src=(unsigned(*dst)*0x10001u)&mask;
+                unsigned v=((src*(32-(code>>2))+weighted[code])>>5)&mask;
+                *dst=Pixel(v|(v>>16));
+            }
+        }
+    }
     void draw(Pixel* p,int group,int opacity)const{
-        static constexpr Pixel inks[]={white,muted,gold,lowPower};
+        if(opacity==255&&count[group]){stamp(p,group);return;}
         const unsigned* it=dots+group*maxDots;
         const unsigned* end=it+sizes[group];
+        if(opacity==255){
+            for(;it<end;++it){
+                const unsigned cmd=*it,code=cmd>>24;
+                Pixel* dst=p+(cmd&16383u);
+                if(code>=128){
+                    Pixel ink=inks[(cmd>>14)&3];
+                    for(unsigned i=0;i<code-128;i++)dst[i]=ink;
+                }else{
+                    unsigned src=(unsigned(*dst)*0x10001u)&mask;
+                    unsigned v=((src*(32-(code>>2))+weighted[code])>>5)&mask;
+                    *dst=Pixel(v|(v>>16));
+                }
+            }
+            return;
+        }
         for(;it<end;++it){
             const unsigned cmd=*it;
             const Pixel ink=inks[(cmd>>14)&3];
-            Pixel &b=p[cmd&16383u];
-            const unsigned a=cmd>>16;
-            if(a==255 && opacity==255)b=ink;
-            else b=over(b,ink,opacity==255?a:a*opacity/255);
+            const unsigned len=(cmd>>31)?((cmd>>24)&127):1;
+            const int a=((cmd>>16)&255)*opacity/255;
+            Pixel* dst=p+(cmd&16383u);
+            for(unsigned i=0;i<len;i++)dst[i]=over(dst[i],ink,a);
         }
     }
 };
@@ -243,47 +335,110 @@ static inline Pixel shade(Pixel p,unsigned keep){
 // Each 8-lane coefficient vector matches the exact RGB565 dither taps.
 #if (defined(__XTENSA__) && defined(CONFIG_IDF_TARGET_ESP32S3)) || defined(PANEL_PIE_VERIFY)
 namespace panel_pie {
-using V=unsigned char;
+using V=unsigned short;
+// Exact eight-lane weights as a base and a shared residual vector. All
+// lanes in the two-row, 20-column layout are within two of their minimum.
+struct alignas(16) Hot {
+    alignas(16) V lanes[144][8]{};
+    alignas(16) V levels[40]{};
+    alignas(16) V bottom[2][(weatherFooter-bottomStart)*strip/8]{};
+};
+constexpr int numTop=(taperEnd-taperStart)/strip+2;
+constexpr int topCount=180*strip/8;
 struct alignas(16) Taps{
-    V top[(taperEnd-taperStart)/strip+2][180][strip]{};
-    V bottom[2][weatherFooter-bottomStart][strip]{};
+    Hot hot;
+    V top[numTop][topCount]{};
+    V fade[2][4][8][5][3]{};
+    V rows[Height]{};
     constexpr Taps(){
-        for(int g=0;g<int((taperEnd-taperStart)/strip)+2;++g){
-            int x0=g<2?g*strip:taperStart+(g-2)*strip;
-            for(int y=0;y<180;y++)for(int k=0;k<strip;k++)
-                top[g][y][k]=y==179?32:weight(rowAlpha(y)*taper(x0+k)/255,x0+k,y);
+        unsigned char dict[6561]={};
+        unsigned count=0;
+        for(int i=0;i<=32;i++)hot.levels[i]=i;
+        for(int g=0;g<numTop+2;++g){
+            bool lower=g>=numTop;
+            int x0=lower?(g-numTop)*strip:g<2?g*strip:taperStart+(g-2)*strip;
+            const int n=lower?(weatherFooter-bottomStart)*strip/8:topCount;
+            for(int j=0;j<n;j++){
+                unsigned base=32,hash=0,t[8]={};
+                for(int i=0;i<8;i++){
+                    int x=x0+(8*j+i)%strip, y=(lower?bottomStart:0)+(8*j+i)/strip;
+                    int a=lower?rowAlpha(y):y>=topEnd?0:rowAlpha(y)*taper(x)/255;
+                    t[i]=weight(a,x,y);
+                    if(t[i]<base)base=t[i];
+                }
+                for(int i=0;i<8;i++){
+                    // Out-of-range data here must fail during constant evaluation.
+                    if(t[i]-base>2)__builtin_trap();
+                    hash=3*hash+t[i]-base;
+                }
+                if(!dict[hash]){
+                    unsigned idx=++count;
+                    dict[hash]=idx;
+                    for(int i=0;i<8;i++)hot.lanes[idx][i]=t[i]-base;
+                }
+                V code=V((unsigned(dict[hash])<<8)|(base<<1));
+                if(lower)hot.bottom[g-numTop][j]=code;
+                else top[g][j]=code;
+            }
         }
-        for(int g=0;g<2;++g)
-            for(int y=bottomStart;y<weatherFooter;y++)for(int k=0;k<strip;k++)
-                bottom[g][y-bottomStart][k]=weight(rowAlpha(y),g*strip+k,y);
+        // Uniform regions need three distinct patterns for a pair of
+        // 20-pixel rows (A A B C C). Integer steps are -1..3 between
+        // adjacent rows, including every intermediate panel opacity.
+        for(int y=0;y<Height;y++)rows[y]=y>=topEnd&&y<bottomStart?0:rowAlpha(y);
+        for(int g=0;g<2;g++)for(int p=0;p<4;p++)
+            for(int r=0;r<8;r++)for(int delta=-1;delta<=3;delta++)
+                for(int j=0;j<3;j++){
+                    // Encode at 8+r to avoid a negative second-row alpha.
+                    int x0=4*g,y0=2*p;
+                    unsigned base=32,hash=0,t[8]={};
+                    for(int i=0;i<8;i++){
+                        int x=x0+(16*j+i)%strip, y=y0+(16*j+i)/strip;
+                        t[i]=weight(8+r+(y==y0?0:delta),x,y);
+                        if(t[i]<base)base=t[i];
+                    }
+                    for(int i=0;i<8;i++)hash=hash*3+t[i]-base;
+                    if(!dict[hash])__builtin_trap();
+                    fade[g][p][r][delta+1][j]=V((unsigned(dict[hash])<<8)|((base+1)<<1));
+                }
     }
 };
 constexpr Taps taps;
+static const Hot* cached=&taps.hot;
+static const V (*lower)[(weatherFooter-bottomStart)*strip/8]=taps.hot.bottom;
+alignas(16) static V levels[40];
 alignas(16) static constexpr Pixel mask[]={0xf81f,0x07e0,96,2,30,0,0,0};
+#ifdef __XTENSA__
+__attribute__((section(".iram1.panelwash")))
+#endif
 static void __attribute__((noinline)) run(Pixel* dst,const V* keep,int groups){
 #ifdef __XTENSA__
     // q0 = input/output, q1 = weight, q2..3 = RB/G masks,
-    // q4..6 = 96, 2, 30. q7 = green. SAR is restored before leaving.
-    unsigned saved;
-    const Pixel *r=mask,*g=mask+1,*b=mask+2,*ink=mask+3;
+    // q4..6 = 96, 2, 30. q7 = repeated base, then green.
+    unsigned saved,address,word;
+    const Pixel *constants=mask;
     asm volatile(
         "rsr.sar %[saved]\n"
         "ssai 5\n"
-        "ee.vldbc.16 q2,%[r]\n"
-        "ee.vldbc.16 q3,%[g]\n"
-        "ee.vldbc.16 q4,%[b]\n"
-        "ee.vldbc.16 q5,%[ink]\n"
-        "ee.vldbc.16 q6,%[bias]\n"
+        "ee.vldbc.16 q2,%[constants]\n"
+        "addi %[constants],%[constants],2\n"
+        "ee.vldbc.16 q3,%[constants]\n"
+        "addi %[constants],%[constants],2\n"
+        "ee.vldbc.16 q4,%[constants]\n"
+        "addi %[constants],%[constants],2\n"
+        "ee.vldbc.16 q5,%[constants]\n"
+        "addi %[constants],%[constants],2\n"
+        "ee.vldbc.16 q6,%[constants]\n"
         "loop %[n],1f\n"
+        "l16ui %[word],%[wt],0\n"
         "ee.vld.128.ip q0,%[dst],0\n"
-        "ee.vld.l.64.ip q1,%[wt],8\n"
-        "ee.zero.q q7\n"
-        "ee.vzip.8 q1,q7\n"
-        // Green and RB are independent. With 5 fractional bits the
-        // red/blue pair cannot overlap at weights 0..32. Blue ink
-        // has value 2. Offsetting by 30 keeps the multiply unsigned.
-        // Signed saturating adds are exact. Red terms are multiples of
-        // 64 and blue contributes 0..63, never crossing the sign boundary.
+        "extui %[addr],%[word],7,9\n"
+        "addi %[wt],%[wt],2\n"
+        "addx8 %[addr],%[addr],%[vectors]\n"
+        "extui %[word],%[word],0,8\n"
+        "ee.vld.128.ip q1,%[addr],0\n"
+        "add %[word],%[word],%[levels]\n"
+        "ee.vldbc.16 q7,%[word]\n"
+        "ee.vadds.s16 q1,q1,q7\n"
         "ee.andq q7,q0,q3\n"
         "ee.andq q0,q0,q2\n"
         "ee.vsubs.s16 q7,q7,q4\n"
@@ -299,12 +454,14 @@ static void __attribute__((noinline)) run(Pixel* dst,const V* keep,int groups){
         "ee.vst.128.ip q0,%[dst],16\n"
         "1:\n"
         "wsr.sar %[saved]\n"
-        : [dst] "+&a"(dst),[wt] "+&a"(keep),[saved] "=&a"(saved)
-        : [n] "a"(groups),[r] "a"(r),[g] "a"(g),[b] "a"(b),[ink] "a"(ink),[bias] "a"(mask+4)
+        : [dst] "+&a"(dst),[wt] "+&a"(keep),[saved] "=&a"(saved),
+          [constants] "+&a"(constants),[addr] "=&a"(address),[word] "=&a"(word)
+        : [n] "a"(groups),[vectors] "a"(cached->lanes),[levels] "a"(levels)
         : "memory");
 #else
     for(int i=0;i<groups*8;i++){
-        const int p=dst[i],k=keep[i];
+        const V code=keep[i/8];
+        const int p=dst[i],k=cached->lanes[code>>8][i&7]+levels[(code&255)>>1];
         int green=(((p&0x07e0)-96)*k>>5)+96;
         int rb=((((p&0xf81f)+30)*k>>5)+2-k)&0xf81f;
         dst[i]=(green&0x07e0)|rb;
@@ -312,32 +469,72 @@ static void __attribute__((noinline)) run(Pixel* dst,const V* keep,int groups){
 #endif
 }
 static bool match(){
+    memcpy(levels,taps.hot.levels,sizeof levels);
     alignas(16) Pixel p[32];
-    alignas(16) V k[32];
-    for(int i=0;i<32;i++){p[i]=Pixel(i*11657u);k[i]=i+1;}
-    run(p,k,4);
-    for(int i=0;i<32;i++)if(p[i]!=shade(Pixel(i*11657u),i+1))return false;
+    for(int n=0;n<4;n++){
+        for(int i=0;i<32;i++)p[i]=Pixel((i+n*19)*11657u);
+        const V* codes=n<2?taps.top[9]+53*n:cached->bottom[n-2]+201;
+        run(p,codes,4);
+        for(int i=0;i<32;i++){
+            V code=codes[i/8];
+            unsigned w=taps.hot.lanes[code>>8][i&7]+((code&255)>>1);
+            if(p[i]!=shade(Pixel((i+n*19)*11657u),w))return false;
+        }
+    }
     return true;
 }
 static bool ready=false;
-static const V* bottom=&taps.bottom[0][0][0];
 #ifdef ESP_PLATFORM
 static void prepare(){
-    // Keep the small, repeated lower gradient off the shared flash bus.
-    // With less SRAM left, continue directly from the ROM copy.
-    if(heap_caps_get_free_size(MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT)<67000)return;
-    V* data=static_cast<V*>(heap_caps_aligned_alloc(16,sizeof taps.bottom,
-             MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT));
-    if(data){memcpy(data,taps.bottom,sizeof taps.bottom);bottom=data;}
+    const auto freeBytes=heap_caps_get_free_size(MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT);
+    if(freeBytes>=35000){
+        Hot* data=static_cast<Hot*>(heap_caps_aligned_alloc(16,sizeof(Hot),
+                 MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT));
+        if(data){
+            memcpy(data,&taps.hot,sizeof(Hot));
+            cached=data;lower=data->bottom;
+            return;
+        }
+    }
+    // With the network active reserve at least 24 KiB for other tasks.
+    // A smaller cache still covers the two frequently reused lower strips.
+    if(freeBytes>=24*1024+sizeof(taps.hot.bottom)){
+        void* data=heap_caps_aligned_alloc(16,sizeof(taps.hot.bottom),MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT);
+        if(data){
+            memcpy(data,taps.hot.bottom,sizeof(taps.hot.bottom));
+            lower=static_cast<decltype(lower)>(data);
+        }
+    }
 }
 #endif
+template<int begin,int end,int factor>
+static void fadedRows(Pixel* dst,int first,int opacity){
+    static_assert(!(begin&1) && !(end&1));
+    const int group=(first/strip)&1;
+    for(int y=begin;y<end;){
+        alignas(16) V codes[80];
+        int used=0;
+        for(;y<end&&used<80;y+=2){
+            const int a=taps.rows[y]*(factor*opacity)/65025;
+            const int b=taps.rows[y+1]*(factor*opacity)/65025;
+            const V* w=taps.fade[group][(y&7)/2][a&7][1+b-a];
+            const int bias=2*(a>>3);
+            codes[used]=codes[used+1]=w[0]-bias;
+            codes[used+2]=w[1]-bias;
+            codes[used+3]=codes[used+4]=w[2]-bias;
+            used+=5;
+        }
+        run(dst,codes,used);
+        dst+=used*8;
+    }
+}
 static void wash(Pixel* dst,int first){
     int group=(first/strip)&1;
     if(first<taperEnd){
         int top=first<taperStart?group:2+(first-taperStart)/strip;
-        run(dst,taps.top[top][0],180*strip/8);
+        run(dst,taps.top[top],topCount);
     }
-    run(dst+bottomStart*strip,bottom+group*sizeof(taps.bottom[0]),(weatherFooter-bottomStart)*strip/8);
+    run(dst+bottomStart*strip,lower[group],(weatherFooter-bottomStart)*strip/8);
 }
 }
 #define PANEL_PIE 1
@@ -368,6 +565,12 @@ static void washStrip(Pixel* p,int first,int opacity){
         return;
     }
 #endif
+#ifdef PANEL_PIE
+    const bool fadePie=panel_pie::ready && opacity!=255 && !(reinterpret_cast<unsigned long long>(p)&15);
+    if(fadePie&&first<taperStart)panel_pie::fadedRows<0,180,255>(p,first,opacity);
+    else if(fadePie&&first>=360)panel_pie::fadedRows<0,180,57>(p,first,opacity);
+    else
+#endif
     if(first<taperStart)uniformRows(p,first,0,topEnd,opacity);
     else if(first<taperEnd){
         const auto* rows=gradient.corner[(first-taperStart)/strip];
@@ -387,6 +590,10 @@ static void washStrip(Pixel* p,int first,int opacity){
             }
         }
     }
+#ifdef PANEL_PIE
+    if(fadePie)panel_pie::fadedRows<bottomStart,Height,255>(p+bottomStart*strip,first,opacity);
+    else
+#endif
     uniformRows(p+bottomStart*strip,first,bottomStart,opacity==255?weatherFooter:Height,opacity);
 }
 void washGeneric(Canvas& c){
@@ -464,16 +671,22 @@ void preparePanel(const Panel& data){
         panel_pie::ready=panel_pie::match();
 #ifdef ESP_PLATFORM
         if(panel_pie::ready)panel_pie::prepare();
-        ESP_LOGI("gongga","PIE panel self-test=%d",panel_pie::ready);
+        ESP_LOGI("gongga","PIE panel self-test=%d gradient_sram=%d",panel_pie::ready,panel_pie::lower!=panel_pie::taps.hot.bottom);
 #endif
 #endif
 #ifdef ESP_PLATFORM
         captions.dots=static_cast<unsigned*>(heap_caps_malloc(
             strips*maxDots*sizeof(unsigned),MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT));
+        if(captions.dots)
+            captions.small=static_cast<unsigned short*>(heap_caps_malloc(
+               strips*CaptionCache::maxWords*sizeof(unsigned short),MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT));
 #else
         static unsigned storage[strips*maxDots];
         captions.dots=storage;
+        static unsigned short compact[strips*CaptionCache::maxWords];
+        captions.small=compact;
 #endif
+        captions.prepareInks();
         captions.attempted=true;
     }
     captions.key=data;
@@ -482,6 +695,7 @@ void preparePanel(const Panel& data){
     captions.ready=true;
     Canvas c{nullptr,0,Width,255,&captions};
     labels(c,data);
+    captions.compact();
 }
 void paintPanel(Pixel* pixels,int first,int width,const Panel& info,int alpha){
     if(!pixels||alpha<=0||first<0||first>=Width||width<1||width>Width-first)return;

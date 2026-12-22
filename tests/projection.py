@@ -98,7 +98,9 @@ def main():
     work = (args.output or TOOLS / ('clear' if args.no_clouds else 'clouds')).resolve()
     TOOLS.mkdir(parents=True, exist_ok=True)
     work.mkdir(parents=True, exist_ok=True)
-    os.environ['MEILI_PACK']=str(TESTS.parent/'MEILI30.BIN')
+    main=TESTS.parent/'board/main'
+    os.environ['MEILI_PACK']=str(main/'MEILI30.BIN')
+    os.environ['CLOSE_PACK']=str(main/'GGCLOSE.BIN')
     renderer = [compile_host()]
     if args.meili:renderer.append('--meili')
     if args.no_clouds:

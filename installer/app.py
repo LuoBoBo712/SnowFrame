@@ -8,13 +8,14 @@ import queue
 import sys
 import threading
 import tkinter as tk
-from tkinter import messagebox, ttk
+from tkinter import filedialog, messagebox, ttk
 
 from PIL import Image, ImageTk
 import engine
 
 ROOT = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parents[1]))
 PAYLOAD = ROOT / ("payload" if getattr(sys, 'frozen', False) else "dist/payload")
+SCENE_SOURCE = ROOT / "scenes" if getattr(sys, "frozen", False) else ROOT
 BACKUPS = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "SnowFrame" / "Backups"
 NAVY, FG, SOFT, BLUE = "#091322", "#edf5ff", "#a6b7ce", "#75d9ff"
 PANEL = "#112036"
@@ -22,15 +23,16 @@ FONT = "Microsoft YaHei UI"
 
 
 class App:
-    def __init__(self, window):
+    def __init__(self, window, self_test=False):
         self.window = w = window
         self.busy = False
+        self.device = None
         self.events = queue.Queue()
         w.title("SnowFrame    /    雪山画框部署工具")
         w.configure(bg=NAVY)
         w.resizable(False, False)
         w.protocol("WM_DELETE_WINDOW", self.close)
-        scale = min(w.winfo_fpixels("1i")/96, w.winfo_screenwidth()/930, w.winfo_screenheight()/620)
+        scale = min(w.winfo_fpixels("1i")/96, w.winfo_screenwidth()/930, w.winfo_screenheight()/650)
         self.px = lambda v: int(round(v*scale))
         px = self.px
         w.tk.call("tk", "scaling", 96/72*scale)
@@ -43,23 +45,24 @@ class App:
         def label(host, text, size, color=FG, weight="normal", **kw):
             return tk.Label(host,text=text,bg=NAVY,fg=color,font=(FONT,-px(size),weight),
                             anchor="w",justify="left",bd=0,**kw)
-        label(left,"S N O W F R A M E     /     0.32",14,BLUE,"bold").pack(fill="x",pady=(0,px(19)))
+        label(left,f"S N O W F R A M E     /     {engine.VERSION}",14,BLUE,"bold").pack(fill="x",pady=(0,px(19)))
         tk.Label(left,image=self.picture,bg=NAVY,bd=0).pack()
         label(left,"梅里雪山   ·   卡瓦格博东壁",16,FG,"bold").pack(fill="x",pady=(px(14),px(4)))
-        label(left,"晨光模拟    /    480 × 480",13,SOFT).pack(fill="x")
+        label(left,"板载场景    /    480 × 480",13,SOFT).pack(fill="x")
+        self.export_button = tk.Button(left,text="导出 TF 场景",bg=PANEL,fg=BLUE,relief="flat",
+            activebackground="#1f3550",activeforeground=FG,font=(FONT,-px(15),"bold"),
+            pady=px(7),command=self.choose_export,cursor="hand2")
+        self.export_button.pack(fill="x",pady=(px(18),px(6)))
+        label(left,"用读卡器添加贡嘎近景和远景，保留同名文件。",13,SOFT,
+              wraplength=px(317)).pack(fill="x")
         label(right,"安装雪山画框",27,FG,"bold").pack(fill="x")
         label(right,"Waveshare ESP32-S3-Touch-AMOLED-2.16",16,SOFT).pack(fill="x",pady=(px(6),px(16)))
         self.status = label(right,"",16,BLUE,"bold",wraplength=px(420))
         self.status.pack(fill="x")
         self.tip = label(right,"",14,SOFT,wraplength=px(425))
         self.tip.pack(fill="x",pady=(px(4),px(10)))
-        self.tf = tk.BooleanVar(value=True)
-        self.check = tk.Checkbutton(right, text="有 TF 卡时补齐梅里和贡嘎远景",variable=self.tf,
-                    selectcolor=PANEL,bg=NAVY,fg=FG,activebackground=NAVY,activeforeground=BLUE,
-                    font=(FONT,-px(15)),anchor="w",bd=0,highlightthickness=0)
-        self.check.pack(fill="x")
-        label(right,"不覆盖同名场景，不格式化卡。安装期间请保持 USB 连接。",13,SOFT).pack(fill="x",pady=(px(3),px(12)))
-        self.start = tk.Button(right,text="一键安装",bg=BLUE,fg=NAVY,activebackground="#b1eaff",
+        label(right,"安装后默认显示梅里雪山，无需插卡。",14,FG).pack(fill="x",pady=(px(5),px(12)))
+        self.start = tk.Button(right,text="一键安装",state="disabled",bg=BLUE,fg=NAVY,activebackground="#b1eaff",
                       relief="flat",font=(FONT,-px(17),"bold"),pady=px(9),command=self.go,cursor="hand2")
         self.start.pack(fill="x")
         style = ttk.Style(w)
@@ -75,9 +78,11 @@ class App:
                   activebackground=NAVY,activeforeground=BLUE,bd=0,cursor="hand2",
                   command=self.licenses).pack(anchor="w",pady=(px(7),0))
         self.log("首次安装会替换板上系统。原系统备份仅保存在本机。")
-        self.log("已安装相同分区的画框会保留亮度、联网和视角设置。")
-        self.refresh()
-        self.poll()
+        self.log("相同分区升级保留亮度和已记住的 Wi-Fi。")
+        self.log("USB 安装只更新开发板。导出场景时需手动选择文件夹。")
+        if not self_test:
+            self.refresh()
+            self.poll()
 
     def licenses(self):
         win = tk.Toplevel(self.window,bg=NAVY)
@@ -92,7 +97,7 @@ class App:
 
     def close(self):
         if self.busy:
-            messagebox.showinfo("正在部署","请等待校验完成，期间不要拔线。")
+            messagebox.showinfo("正在处理","请等待校验完成，期间不要拔线或移除存储卡。")
         else:
             self.window.destroy()
 
@@ -110,13 +115,46 @@ class App:
                 self.tip.config(text="请确认是上方型号。仅凭 USB 无法区分不同的屏幕和主板。")
                 self.start.config(state="normal")
             except Exception as exc:
+                self.device = None
                 self.status.config(text="等待连接",fg="#ffd398")
                 self.tip.config(text=str(exc)[:105])
                 self.start.config(state="disabled")
         self.window.after(1350,self.refresh)
 
-    def go(self):
+    def lock(self):
+        self.busy = True
+        self.bar["value"] = 0
+        self.start.config(state="disabled")
+        self.export_button.config(state="disabled")
+
+    def choose_export(self):
         if self.busy:
+            return
+        folder = filedialog.askdirectory(parent=self.window, mustexist=True,
+            title="选择读卡器内的 FAT32 卡根目录，或先导出到本机文件夹")
+        if not folder:
+            return
+        if not messagebox.askokcancel("导出贡嘎近景和远景",
+                f"准备将 GGCLOSE.BIN 和 GGWIDE.BIN 写入\n{folder}\n\n"
+                "已有同名文件不会被覆盖。若导出到本机，请再将两个文件复制到 FAT32 卡根目录。",
+                default="cancel",parent=self.window):
+            return
+        self.lock()
+        self.status.config(text="正在导出场景",fg=BLUE)
+        self.tip.config(text="请勿移除读卡器，写入后会校验两个文件。")
+        threading.Thread(target=self.export,args=(Path(folder),),daemon=False).start()
+
+    def export(self, destination):
+        try:
+            count = engine.export_scenes(PAYLOAD, SCENE_SOURCE, destination)
+        except Exception as exc:
+            self.events.put(("export_error","请检查所选目录和剩余空间。\n"+str(exc)[:280]))
+            return
+        self.events.put(("export_ok", f"新建 {count} 个文件，两个场景均已校验。\n{destination}\n\n"
+                         "请确保两个文件都在 FAT32 卡根目录。安全弹出卡后，在画框关机时插卡，开机后左滑选景。"))
+
+    def go(self):
+        if self.busy or self.device is None:
             return
         target = self.device
         if not messagebox.askokcancel("核对实物型号",
@@ -124,15 +162,13 @@ class App:
             "安装将替换当前固件。首次安装或引导不匹配会先备份整片 Flash，新分区会初始化设置。备份可能包含网络凭据，请勿分享。\n\n"
             f"本地备份目录\n{BACKUPS}\n\n确认型号正确并继续？",default="cancel"):
             return
-        self.busy = True
-        self.start.config(state="disabled",text="正在安装…")
-        self.check.config(state="disabled")
+        self.lock()
+        self.start.config(text="正在安装…")
         self.status.config(text="安装中    /    请勿断电",fg=BLUE)
         self.tip.config(text="结束后画框会自动重启。")
-        self.bar["value"] = 0
-        threading.Thread(target=self.run,args=(target,self.tf.get()),daemon=False).start()
+        threading.Thread(target=self.run,args=(target,),daemon=False).start()
 
-    def run(self, target, tf):
+    def run(self, target):
         log = lambda s: self.events.put(("log",s))
         progress = lambda p: self.events.put(("progress",p))
         try:
@@ -141,7 +177,7 @@ class App:
             self.events.put(("error","未完成部署，请核对连接再重试。\n"+str(exc)[:280]))
             return
         try:
-            msg = engine.confirm(target,tf,log)
+            msg = engine.confirm(target)
         except Exception as exc:
             msg = "固件校验通过，启动或 TF 状态待确认。\n"+str(exc)[:200]
         self.events.put(("ok",msg))
@@ -155,14 +191,14 @@ class App:
                 self.bar["value"] = data
             else:
                 self.busy = False
-                self.start.config(state="normal",text="一键安装")
-                self.check.config(state="normal")
+                self.start.config(state="normal" if self.device else "disabled",text="一键安装")
+                self.export_button.config(state="normal")
                 self.log(data)
-                if what=="ok":
+                if what in ("ok", "export_ok"):
                     self.bar["value"] = 100
-                    messagebox.showinfo("写入校验通过",data)
+                    messagebox.showinfo("导出校验通过" if what=="export_ok" else "写入校验通过",data)
                 else:
-                    messagebox.showerror("安装未完成",data)
+                    messagebox.showerror("导出未完成" if what=="export_error" else "安装未完成",data)
         self.window.after(90,self.poll)
 
 
@@ -176,6 +212,7 @@ def main():
     test = sys.argv[1:]==["--self-test"]
     try:
         engine.images(PAYLOAD)
+        engine.scenes(PAYLOAD, SCENE_SOURCE)
         if test:
             from esptool.loader import StubFlasher
             assert StubFlasher("ESP32-S3").text
@@ -183,10 +220,12 @@ def main():
         root = tk.Tk()
         if test:
             root.withdraw()
-        app = App(root)
+        app = App(root, self_test=test)
         if test:
             root.update_idletasks()
             assert app.picture.width()>0
+            assert app.export_button.cget("state") == "normal"
+            assert app.start.cget("state") == "disabled"
             root.destroy()
             return 0
         root.mainloop()

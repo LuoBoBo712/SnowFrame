@@ -1,4 +1,6 @@
 #include "music.h"
+#include "play_order.h"
+#include "esp_random.h"
 #include "scenecard.h"
 #include "audio_out.h"
 #include "m4a.h"
@@ -26,7 +28,10 @@ namespace music {
 namespace {
 constexpr char tag[]="gongga", root[]="/tf";
 constexpr unsigned block=1152;
-constexpr int capacity=96;
+// Keep PCM delivery ahead of the second renderer, below the IMU task.
+// Scanning, lookup, paused playback and standalone card loads stay at 3.
+constexpr unsigned normalPriority=3,playingPriority=5;
+constexpr int capacity=maxTracks;
 enum class Kind {None,Mp3,Wav,Flac,Aac,M4a};
 Kind kind(const char* name){
     const char* ext=strrchr(name,'.');
@@ -41,6 +46,7 @@ Kind kind(const char* name){
 struct Track { char path[768]; };
 // M4A stores bare AAC access units. An .aac stream normally carries
 // a seven- or nine-byte ADTS header on each unit. Both paths are bounded.
+bool seekCancelled();
 struct Aac {
     FILE* file;
     m4a::Reader mp4;
@@ -97,6 +103,7 @@ struct Aac {
             long end=ftell(file);
             if(end>skip&&!fseek(file,0,SEEK_END)){
                 long bytes=ftell(file);
+                adtsStart=skip;adtsEnd=bytes;
                 if(bytes>=end)frames=uint64_t(bytes-skip)*1024*count/(end-skip);
             }
             if(fseek(file,skip,SEEK_SET))return false;
@@ -140,6 +147,7 @@ struct Aac {
         }
         return 0;
     }
+#include "aac_seek.inc"
 };
 struct Decoder {
     Aac aac;
@@ -162,6 +170,7 @@ struct Decoder {
         close();
         Kind type=kind(path);
         if(type==Kind::Mp3){
+            mp3Entries=0;
             if(!drmp3_init_file(&mp3,path,nullptr))return false;
             rate=mp3.sampleRate;channels=mp3.channels;
             length=mp3.totalPCMFrameCount;
@@ -192,24 +201,32 @@ struct Decoder {
         if(channels==1)for(int i=int(n)-1;i>=0;i--)pcm[2*i]=pcm[2*i+1]=pcm[i];
         return n;
     }
+#include "mp3_seek.inc"
+    bool seek(uint64_t& target){
+        if(seekCancelled())return false;
+        if(format==Kind::Flac)return drflac_seek_to_pcm_frame(flac,target);
+        if(format==Kind::Wav)return drwav_seek_to_pcm_frame(&wav,target);
+        if(format==Kind::Mp3)return seekMP3(target);
+        if(format==Kind::Aac || format==Kind::M4a)return aac.seek(target,pcm);
+        return false;
+    }
     int seconds()const{
         if(length && rate)return int(std::min<uint64_t>((length+rate/2)/rate,86400));
         if(format==Kind::Mp3 && mp3.streamLength>mp3.streamStartOffset && mp3.streamLength<UINT32_MAX){
-            const auto* h=mp3.decoder.header;
-            const int high[]={0,32,40,48,56,64,80,96,112,128,160,192,224,256,320,0};
-            const int low[]={0,8,16,24,32,40,48,56,64,80,96,112,128,144,160,0};
-            int kbps=((h[1]&24)==24?high:low)[h[2]>>4];
-            if(kbps)return int((mp3.streamLength-mp3.streamStartOffset)/(125*kbps));
+            const unsigned br=kbps(mp3.decoder.header);
+            if(br)return int((mp3.streamLength-mp3.streamStartOffset)/(125*br));
         }
         return 0;
     }
 };
-struct Event {Command cmd;int value;unsigned session;};
+struct Event {Command cmd;int value;unsigned session;int track;unsigned revision;};
+PlayOrder order;
 StaticQueue_t qStorage;
 uint8_t entries[12*sizeof(Event)];
 QueueHandle_t q=nullptr;
 std::atomic<unsigned> generation{0};
 std::atomic<bool> terminate{false};
+bool seekCancelled(){return terminate.load();}
 std::atomic<int> newVolume{-1};
 Status view{},state{};
 portMUX_TYPE lock=portMUX_INITIALIZER_UNLOCKED;
@@ -217,8 +234,10 @@ Track* tracks=nullptr;
 Decoder* decoder=nullptr;
 sdmmc_card_t* card=nullptr;
 bool output=false;
+int64_t lastWriteUs=0;
 uint64_t position=0;
 unsigned buffered=0;
+int readySeek=-1;
 void publish(){
     portENTER_CRITICAL(&lock);
     view=state;
@@ -226,14 +245,19 @@ void publish(){
 }
 void change(State next){state.state=next;publish();}
 void shutdown(){
-    if(output)audio_out::stop();
+    if(!output)return;
+    audio_out::stop();
     output=false;
+    lastWriteUs=0;
+    vTaskPrioritySet(nullptr,normalPriority);
 }
 void halt(){
     shutdown();
     decoder->close();
     position=buffered=0;
+    readySeek=-1;
     state.elapsed=0;
+    if(state.state==State::Ready)publish();
     if(state.state==State::Playing||state.state==State::Paused)change(State::Ready);
 }
 void enumerate(const char* path,int depth){
@@ -253,20 +277,22 @@ void enumerate(const char* path,int depth){
     }
     closedir(dir);
 }
-void setTitle(const char* path){
+// The same bounded, extension-free file name is used for both views.
+template<class Row> void describe(const char* path,Row& row){
     const char* file=strrchr(path,'/');
     file=file?file+1:path;
-    size_t n=std::min<size_t>(strrchr(file,'.')-file,sizeof(state.title)-1);
+    const char* ext=strrchr(file,'.');
+    size_t n=std::min<size_t>(ext?size_t(ext-file):strlen(file),sizeof(row.title)-1);
     while(n && (static_cast<unsigned char>(file[n])&0xc0)==0x80)--n;
-    memcpy(state.title,file,n);
-    state.title[n]=0;
-    Kind k=kind(path);
-    strcpy(state.format,k==Kind::Mp3?"MP3":k==Kind::Wav?"WAV":k==Kind::Aac?"AAC":k==Kind::M4a?"M4A":"FLAC");
+    memcpy(row.title,file,n);
+    row.title[n]=0;
+    const Kind k=kind(path);
+    strcpy(row.format,k==Kind::Mp3?"MP3":k==Kind::Wav?"WAV":k==Kind::Aac?"AAC":k==Kind::M4a?"M4A":"FLAC");
 }
 void choose(int index){
     halt();state.index=index;
     const char* file=tracks[index].path;
-    setTitle(file);state.duration=0;
+    describe(file,state);state.duration=0;
     change(State::Scanning);
     // Metadata and a single block are decoded in RAM only. This path does
     // not own an I2S device or call the power-amplifier control functions.
@@ -282,8 +308,13 @@ void choose(int index){
 }
 void scan(){
     halt();
-    int vol=state.volume;
-    state={};state.volume=vol;publish();
+    const int vol=state.volume;
+    const Mode mode=state.mode;
+    const unsigned revision=state.revision+1;
+    order.reset();
+    // Invalidate published rows before touching the catalogue. entry()
+    // takes the same lock as publish() and never holds a borrowed pointer.
+    state={};state.volume=vol;state.mode=mode;state.revision=revision;publish();
     if(card){esp_vfs_fat_sdcard_unmount(root,card);card=nullptr;}
     sdmmc_host_t host=SDMMC_HOST_DEFAULT();
     host.flags=SDMMC_HOST_FLAG_1BIT;
@@ -338,32 +369,217 @@ void scan(){
     }
     choose(0);
 }
-void handle(Event e){
-    if(e.session!=generation.load())return;
-    if(e.cmd==Command::Rescan){scan();return;}
-    if(!state.count)return;
-    if(e.cmd==Command::Previous||e.cmd==Command::Next){
-        choose((state.index+state.count+(e.cmd==Command::Next?1:-1))%state.count);
-        return;
-    }
-    if(e.cmd!=Command::PlayPause)return;
-    if(e.value==0){
-        if(state.state==State::Playing){shutdown();change(State::Paused);}
-        return;
-    }
-    if(e.value!=1||(state.state!=State::Ready&&state.state!=State::Paused))return;
-    if(state.state==State::Ready && !decoder->open(tracks[state.index].path)){
-        change(State::Error);return;
-    }
+// Convert the UI fraction to an audible PCM frame, retaining sub-second
+// precision. Leave a short playable tail at the far right instead of EOF.
+uint64_t seekFrame(unsigned fraction){
+    uint64_t span=decoder->length;
+    if(!span)span=uint64_t(state.duration)*decoder->rate;
+    const uint64_t end=span-std::min<uint64_t>(span/4,decoder->rate/4);
+    return std::min(end,span/1000*fraction+(span%1000)*fraction/1000);
+}
+bool primeAt(uint64_t frame){
+    buffered=0;
+    if(terminate.load() || !decoder->seek(frame) || terminate.load())return false;
     buffered=decoder->read();
-    if(terminate.load()||e.session!=generation.load()){halt();return;}
-    if(!buffered||!audio_out::start(decoder->rate,state.volume)){
-        decoder->close();audio_out::stop();change(State::Error);return;
+    if(!buffered || terminate.load())return false;
+    position=frame;
+    state.elapsed=int(position/decoder->rate);
+    return true;
+}
+// A transition can also occur between TF scene reads. Only the music
+// worker touches the decoder. Never rescan or unmount in this path.
+int nextIndex(int current,int step,bool automatic){
+    return order.next(state.mode,state.count,current,step,automatic,
+                      state.mode==Mode::Shuffle?esp_random():0u);
+}
+void switchTrack(int index,bool automatic,unsigned session){
+    if(index<0 || index>=state.count)return;
+    const bool playing=state.state==State::Playing && output;
+    if(!playing && state.state!=State::Paused){choose(index);return;}
+    const auto interrupted=[&](){return terminate.load() || generation.load()!=session;};
+    const unsigned oldRate=decoder->rate;
+    // Only automatic traversal may skip a broken entry. Bound the number
+    // of attempts so unreadable files cannot cause an endless retry loop.
+    // A shuffle walk can straddle two rounds. Visit at most one complete
+    // new round and never open the same failed file twice.
+    const int tries=!automatic || state.mode==Mode::RepeatOne ? 1 :
+                    state.mode==Mode::Shuffle ? 2*state.count-1 : state.count;
+    uint32_t tried[(maxTracks+31)/32]{};
+    buffered=0;
+    for(int i=0;i<tries;++i){
+        if(interrupted()){halt();return;}
+        if(i)index=nextIndex(index,1,true);
+        if(index<0 || index>=state.count){halt();return;}
+        const uint32_t bit=1u<<(index%32);
+        if(tried[index/32]&bit)continue;
+        tried[index/32]|=bit;
+        uint64_t zero=0;
+        const bool rewound=i==0 && index==state.index && decoder->seek(zero);
+        if(interrupted()){halt();return;}
+        if(rewound || decoder->open(tracks[index].path)){
+            if(interrupted()){halt();return;}
+            buffered=decoder->read();
+            if(buffered)break;
+        }
     }
-    output=true;
+    if(interrupted()){halt();return;}
+    state.index=index;
+    describe(tracks[index].path,state);
+    position=0;state.elapsed=0;readySeek=-1;
+    state.duration=buffered?decoder->seconds():0;
+    if(!buffered){
+        shutdown();decoder->close();change(State::Error);return;
+    }
+    if(!playing){change(State::Paused);return;}
+    // Preserve the I2S path on same-rate transitions. A different rate
+    // requires new clocks. Only a user-started stream reaches this branch.
+    if(oldRate!=decoder->rate){
+        shutdown();
+        if(interrupted()){halt();return;}
+        if(!audio_out::start(decoder->rate,state.volume)){
+            buffered=0;decoder->close();audio_out::stop();change(State::Error);return;
+        }
+        output=true;
+        vTaskPrioritySet(nullptr,playingPriority);
+    }
+    if(interrupted()){halt();return;}
     change(State::Playing);
 }
+void handle(Event e){
+    if(e.session!=generation.load() || terminate.load())return;
+    if(e.cmd==Command::Rescan){scan();return;}
+    if(e.cmd==Command::SetMode){
+        if(e.value<0 || e.value>int(Mode::Shuffle) || state.mode==Mode(e.value))return;
+        state.mode=Mode(e.value);order.reset();publish();return;
+    }
+    if(!state.count || e.revision!=state.revision)return;
+    if(e.cmd==Command::Select){
+        if(e.value<0 || e.value>=state.count ||
+           (e.value==state.index && state.state!=State::Error))return;
+        order.reset();
+        switchTrack(e.value,false,e.session);
+        return;
+    }
+    if(e.cmd==Command::Previous || e.cmd==Command::Next){
+        if(state.count>1)switchTrack(nextIndex(state.index,e.cmd==Command::Next?1:-1,false),false,e.session);
+        return;
+    }
+    if(e.cmd==Command::Seek){
+        if(e.track!=state.index || state.duration<=0 || e.value<0 || e.value>1000 ||
+           (state.state!=State::Playing && state.state!=State::Paused && state.state!=State::Ready))return;
+        ++state.seekSerial;
+        state.elapsed=int(int64_t(state.duration)*e.value/1000);
+        publish();
+        if(state.state==State::Ready){
+            // Select a starting position without opening a file or enabling audio.
+            readySeek=e.value;
+            return;
+        }
+        const bool resume=state.state==State::Playing;
+        shutdown(); // flush old DMA buffers before moving the decoder
+        const uint64_t old=position;
+        if(!primeAt(seekFrame(unsigned(e.value)))){
+            // A malformed stream or an overestimated duration can put the
+            // target past EOF. Reposition the decoder before resuming.
+            if(terminate.load()){halt();return;}
+            if(!primeAt(old)){
+                halt();
+                if(!terminate.load())change(State::Error);
+                return;
+            }
+        }
+        if(!resume){publish();return;}
+    }else{
+        if(e.cmd!=Command::PlayPause)return;
+        if(e.value==0){
+            if(state.state==State::Playing){shutdown();change(State::Paused);}
+            return;
+        }
+        if(e.value!=1||(state.state!=State::Ready&&state.state!=State::Paused))return;
+        if(state.state==State::Ready){
+            if(!decoder->open(tracks[state.index].path)){change(State::Error);return;}
+            const int start=readySeek;
+            readySeek=-1;
+            if(start>=0 && !primeAt(seekFrame(unsigned(start)))){
+                halt();
+                if(!terminate.load())change(State::Error);
+                return;
+            }
+        }
+    }
+    // A quick pause may precede the first write. Keep that decoded block.
+    if(!buffered)buffered=decoder->read();
+    if(terminate.load()||e.session!=generation.load()){halt();return;}
+    if(!buffered && state.state==State::Paused){
+        // A pause can arrive after the final block but before the EOF read.
+        const int next=nextIndex(state.index,1,true);
+        if(next<0 || !position){halt();return;}
+        switchTrack(next,true,e.session);
+        if(!buffered || state.state!=State::Paused || terminate.load())return;
+    }
+    if(!buffered||!audio_out::start(decoder->rate,state.volume)){
+        buffered=0;decoder->close();audio_out::stop();change(State::Error);return;
+    }
+    output=true;
+    if(terminate.load() || e.session!=generation.load()){halt();return;}
+    vTaskPrioritySet(nullptr,playingPriority);
+    change(State::Playing);
+}
+// The music worker owns both TF file handles. During a scene load, only
+// service PCM and emergency stop here. A rescan could unmount a live file.
+void pumpAudio(){
+    if(!output || terminate.load())return;
+    const unsigned frames=buffered?buffered:decoder->read();
+    buffered=0;
+    if(!frames){
+        const unsigned session=generation.load();
+        if(terminate.load()){halt();return;}
+        const int next=nextIndex(state.index,1,true);
+        if(next<0 || !position){halt();return;}
+        switchTrack(next,true,session);
+        return;
+    }
+    if(terminate.load())return;
+    if(!audio_out::write(decoder->pcm,frames)){halt();change(State::Error);return;}
+    lastWriteUs=esp_timer_get_time();
+    position+=frames;
+    int elapsed=int(position/decoder->rate);
+    if(elapsed!=state.elapsed){
+        state.elapsed=elapsed;
+        publish();
+    }
+}
+void sustainAudio(){
+    if(terminate.exchange(false)){halt();return;}
+    // Five 192-frame DMA buffers span 20 ms at 48 kHz. Leave room for a
+    // 4 KiB card read and the next decode. The first block is predecoded.
+    if(output && (buffered || esp_timer_get_time()-lastWriteUs>=5000))pumpAudio();
+}
 #include "music_lookup.inc"
+// A fixed read-only diagnostic for the current track. It cannot supply a
+// path, select a track, change the UI position, or open the audio output.
+std::atomic<bool> seekCheck{false};
+void checkFlac(){
+    if(output || !card || state.state!=State::Ready || !state.count ||
+       decoder->format!=Kind::None || kind(tracks[state.index].path)!=Kind::Flac){
+        ESP_LOGI(tag,"TF seek check unavailable");
+        return;
+    }
+    bool ok=decoder->open(tracks[state.index].path) && decoder->length>0;
+    for(unsigned part : {750u,250u,1000u,0u}){
+        if(!ok || terminate.load() || uxQueueMessagesWaiting(q)){ok=false;break;}
+        const int64_t begin=esp_timer_get_time();
+        uint64_t frame=seekFrame(part);
+        unsigned frames=decoder->seek(frame)?decoder->read():0;
+        ok=frames && decoder->flac->currentPCMFrame==frame+frames;
+        ESP_LOGI(tag,"TF seek part=%u frame=%llu frames=%u ok=%d time_ms=%u output=off",
+                 part,(unsigned long long)frame,frames,int(ok),unsigned((esp_timer_get_time()-begin)/1000));
+    }
+    decoder->close();
+    memset(decoder->pcm,0,sizeof decoder->pcm);
+    ESP_LOGI(tag,"TF seek check ok=%d output=off stack=%u",int(ok),
+             unsigned(uxTaskGetStackHighWaterMark(nullptr)));
+}
 void worker(void*){
     tracks=static_cast<Track*>(heap_caps_calloc(capacity,sizeof(Track),MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT));
     decoder=static_cast<Decoder*>(heap_caps_aligned_calloc(16,1,sizeof(Decoder),MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT));
@@ -372,7 +588,7 @@ void worker(void*){
     scan();
     for(;;){
         if(terminate.exchange(false))halt();
-        scenecard::service(card!=nullptr,output||state.state==State::Paused);
+        scenecard::service(card!=nullptr,output,output?sustainAudio:nullptr);
         const int vol=newVolume.exchange(-1);
         if(vol>=0){
             state.volume=vol;
@@ -383,22 +599,13 @@ void worker(void*){
         if(xQueueReceive(q,&event,output?0:pdMS_TO_TICKS(45))==pdTRUE){
             handle(event);continue;
         }
+        if(seekCheck.exchange(false) && !terminate.load())checkFlac();
         if(!output && state.state!=State::Paused && !terminate.load() && queryPending.exchange(false))runLookup();
-        if(!output||terminate.load())continue;
-        unsigned frames=buffered?buffered:decoder->read();
-        buffered=0;
-        if(!frames){halt();continue;} // never advance to an unattended song
-        if(terminate.load())continue;
-        if(!audio_out::write(decoder->pcm,frames)){halt();change(State::Error);continue;}
-        position+=frames;
-        int elapsed=int(position/decoder->rate);
-        if(elapsed!=state.elapsed){
-            state.elapsed=elapsed;
-            publish();
-        }
+        pumpAudio();
     }
 }
 }
+void requestSeekCheck(){seekCheck.store(true);}
 void requestLookup(uint32_t hash){
     queryHash.store(hash);
     queryPending.store(true);
@@ -409,9 +616,26 @@ Status status(){
     portEXIT_CRITICAL(&lock);
     return s;
 }
+bool entry(int index,unsigned revision,Entry& out){
+    // The path table is immutable between publications. Snapshot a single
+    // row while locked, then format it outside the critical section.
+    Track snapshot;
+    portENTER_CRITICAL(&lock);
+    const bool ok=index>=0 && index<view.count && revision==view.revision && tracks;
+    if(ok)snapshot=tracks[index];
+    portEXIT_CRITICAL(&lock);
+    if(!ok){out={};return false;}
+    describe(snapshot.path,out);
+    return true;
+}
+void select(int index,unsigned revision){
+    if(!q || index<0 || index>=maxTracks)return;
+    Event e{Command::Select,index,generation.load(),-1,revision};
+    xQueueSend(q,&e,0);
+}
 void init(){
     q=xQueueCreateStatic(12,sizeof(Event),entries,&qStorage);
-    if(!q||xTaskCreatePinnedToCore(worker,"music",20480,nullptr,3,nullptr,0)!=pdPASS){
+    if(!q||xTaskCreatePinnedToCore(worker,"music",20480,nullptr,normalPriority,nullptr,0)!=pdPASS){
         q=nullptr;scenecard::scanned(false);change(State::Error);
     }
 }
@@ -421,8 +645,10 @@ void post(Command cmd,int value){
         generation.fetch_add(1);terminate=true;
     }else if(cmd==Command::Volume){
         newVolume=std::clamp(value,0,100);
-    }else{
-        Event e{cmd,value,generation.load()};
+    }else if(cmd!=Command::Select){
+        portENTER_CRITICAL(&lock);
+        Event e{cmd,value,generation.load(),view.index,view.revision};
+        portEXIT_CRITICAL(&lock);
         xQueueSend(q,&e,0);
     }
 }

@@ -2,53 +2,76 @@
 #include "gallery_time.h"
 #include "scenecard.h"
 #include "frame.h"
-#include "nvs.h"
 #include "esp_log.h"
 #include "esp_timer.h"
 #include <atomic>
 namespace gallery {
 namespace {
-// Keep the original "wide" key untouched for older Gongga firmware.
-// Honor earlier choices. Fresh boards prefer Meili when the card is valid.
-enum Scene : int {Close=0, Wide=1, Meili=2};
 std::atomic<bool> requestedDemo{false}, running{false};
 std::atomic<int> selection{-1}, selected{-1};
-bool remember=false;
-int preferred=Meili;
-long long startUs=0;
-void save(int scene){
-    if(!remember)return;
-    nvs_handle_t h;
-    if(nvs_open("snow",NVS_READWRITE,&h)!=ESP_OK)return;
-    const bool ok=nvs_set_u8(h,"scene",uint8_t(scene))==ESP_OK && nvs_commit(h)==ESP_OK;
-    nvs_close(h);
-    ESP_LOGI("gongga","gallery saved=%d scene=%d",ok,scene);
-}
-}
-void init(bool enabled){
-    remember=enabled;
-    preferred=Meili;
-    nvs_handle_t h;
-    if(enabled && nvs_open("snow",NVS_READONLY,&h)==ESP_OK){
-        uint8_t v=0;
-        if(nvs_get_u8(h,"scene",&v)==ESP_OK){
-            if(v<=Meili)preferred=v;
-        }else if(nvs_get_u8(h,"wide",&v)==ESP_OK && v<=1){
-            preferred=v?Wide:Close;
-        }
-        nvs_close(h);
+// Only service() changes these, between frames. selected stays on the
+// last visible view during a switch (including a TF-to-TF transition).
+int preferred=Meili, pending=-1;
+bool superseded=false;
+long long startUs=0, switchStart=0;
+Card availability(int scene){
+    switch(scene){
+    case Close:return scenecard::closeStatus();
+    case Wide:return scenecard::status();
+    case Namcha:return scenecard::namchaStatus();
+    default:return scenecard::meiliStatus();
     }
+}
+bool apply(int scene,const unsigned char* bytes){
+    if(!bytes)return false;
+    switch(scene){
+    case Close:return snow::selectClose(bytes);
+    case Wide:return snow::selectWide(true,bytes);
+    case Namcha:return snow::selectNamcha(bytes);
+    default:return snow::selectMeili(bytes);
+    }
+}
+}
+void init(bool){
+    // A choice is local to this session. Leave all legacy NVS keys intact.
+    preferred=Meili;
+    pending=-1;
+    selected.store(-1);
+    selection.store(-1);
+    requestedDemo.store(false);
+    running.store(false);
+    snow::animateSun=false;
 }
 void setDemo(bool on){requestedDemo.store(on);}
 void select(bool far){
-    if(!far||scenecard::status()==Card::Ready)selection.store(far?Wide:Close);
+    const int scene=far?Wide:Close;
+    if(availability(scene)==Card::Ready)selection.store(scene);
 }
 void selectMeili(){
     if(scenecard::meiliStatus()==Card::Ready)selection.store(Meili);
 }
+void selectNamcha(){
+    if(scenecard::namchaStatus()==Card::Ready)selection.store(Namcha);
+}
 Status status(){
     const int scene=selected.load();
-    return {running.load(),scene==Wide,scenecard::status(),scene==Meili,scenecard::meiliStatus()};
+    return {running.load(),scene==Wide,scenecard::status(),scene==Meili||scene<0,
+            scenecard::meiliStatus(),scene==Namcha,scenecard::namchaStatus(),scenecard::closeStatus()};
+}
+bool loading(){return pending>=0;}
+void probe(){
+    // Refreshing a failed entry must not change scenes by itself.
+    if(!loading() && selected.load()==Meili && availability(preferred)!=Card::Ready)
+        preferred=Meili;
+    scenecard::requestProbe();
+}
+static bool publish(int scene){
+    selected.store(scene);
+    ESP_LOGI("gongga","gallery active=%s source=%s switch_ms=%u freePSRAM=%u KiB",
+        scene==Namcha?"namcha":scene==Meili?"meili":scene==Wide?"wide":"close",
+        scene==Meili?"internal":"TF",unsigned((esp_timer_get_time()-switchStart)/1000),
+        scenecard::freePSRAM());
+    return true;
 }
 bool service(long long nowUs){
     bool changed=false;
@@ -61,35 +84,61 @@ bool service(long long nowUs){
         ESP_LOGI("gongga","gallery demo=%d cycle_ms=%u",on,cycleMs);
     }
     const int next=selection.exchange(-1);
-    if(next>=0 && next!=preferred){
-        preferred=next;
-        save(preferred);
-    }
-    const auto card=preferred==Meili?scenecard::meiliStatus():
-                    preferred==Wide?scenecard::status():Card::Ready;
-    // A rescan never invalidates the already published, immutable buffer.
-    if(card==Card::Checking && selected.load()>=0)return changed;
-    const unsigned char* bytes=nullptr;
-    if(card==Card::Ready){
-        if(preferred==Meili)bytes=scenecard::meiliData();
-        else if(preferred==Wide)bytes=scenecard::data();
-    }
-    // Fallback is temporary. Only an explicit selection overwrites the saved scene.
-    const int scene=bytes ? preferred : Close;
-    if(scene!=selected.load()){
-        auto t=esp_timer_get_time();
-        if(scene==Meili ? snow::selectMeili(bytes) : snow::selectWide(scene==Wide,bytes)){
-            selected.store(scene);
-            changed=true;
-            ESP_LOGI("gongga","gallery active=%s source=%s switch_ms=%u",
-                scene==Meili?"meili":scene==Wide?"wide":"close",
-                scene==Close?"internal":"TF",unsigned((esp_timer_get_time()-t)/1000));
+    if(next>=0)preferred=next;
+    if(loading()){
+        if(preferred!=pending){
+            superseded=true;
+            scenecard::cancel();
+        }
+        if(!scenecard::finished())return changed;
+        const int scene=pending;
+        pending=-1;
+        if(!superseded && availability(scene)==Card::Ready){
+            const auto* bytes=scene==Namcha?scenecard::namchaData():
+                              scene==Wide?scenecard::data():scenecard::closeData();
+            if(apply(scene,bytes))return publish(scene);
+            // Bad renderer header, busy audio or insufficient PSRAM. Do
+            // not continuously retry. A manual selection can try again.
+            if(bytes || availability(scene)==Card::Ready)preferred=Meili;
+        }
+        // Still bound to Meili. Dispose of any unconsumed result before
+        // queuing a newer request, even if the choice changed twice.
+        scenecard::release();
+    }else{
+        const int previous=selected.load();
+        const auto card=availability(preferred);
+        if(previous==preferred && (card==Card::Ready || card==Card::Checking))return changed;
+        if(previous==Meili && card!=Card::Ready)return changed;
+        switchStart=esp_timer_get_time();
+        // Both column producers have joined. Detach every renderer
+        // reference to the old pack BEFORE returning memory to the heap.
+        // No intermediate frame is drawn while the loader owns the slot.
+        if(previous!=Meili){
+            if(!apply(Meili,scenecard::meiliData()))return changed;
+            scenecard::release();
         }
     }
+    if(preferred==Meili || availability(preferred)!=Card::Ready)return publish(Meili);
+    pending=preferred;
+    superseded=false;
+    scenecard::request(pending);
     return changed;
 }
 int lightTime(int day,int actualSecond,long long nowUs){
-    if(!running.load())return actualSecond/10*10;
+    if(!running.load()){
+        // Keep stars and twilight moving on every site, even on a winter
+        // afternoon. Recompute these bounds only on a site or date change.
+        static int date=-1,morning=0,evening=0;
+        static unsigned site=0;
+        day=snow::lightDay(day);
+        if(date!=day || site!=snow::siteIndex()){
+            date=day;site=snow::siteIndex();
+            // Align to whole ten-second ticks so the clock never backs up.
+            morning=(int(snow::crossing(day,false,3.0))/10+1)*10;
+            evening=int(snow::crossing(day,true,3.0))/10*10;
+        }
+        return actualSecond<morning||actualSecond>=evening?actualSecond:actualSecond/10*10;
+    }
     // Retain sub-second pacing without ever changing the device clock.
     unsigned ms=unsigned(((nowUs-startUs)/1000)%cycleMs);
     return demoSecond(day,ms);

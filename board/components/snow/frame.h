@@ -40,11 +40,13 @@ struct Cache {
 int cloudShift(View v,float wind,int& nearby);
 // Call once before submitting a group of concurrent strips with the same time.
 void prepareLight(int day,int second);
-// Render-owner only, between drained frames. A wide view requires an aligned,
-// SHA-verified V0.24 pack retained until power-off. Close uses internal data.
+// Select a scene before the first render. Only switch after draining both workers.
+// Keep the immutable verified pack alive until a different scene is bound.
+bool selectClose(const unsigned char* payload);
 bool selectWide(bool far,const unsigned char* payload);
-// As for wide, callers retain a verified and aligned pack until reboot.
+// The built-in pack is always available to detach the active TF pack.
 bool selectMeili(const unsigned char* payload);
+bool selectNamcha(const unsigned char* payload);
 // Compute the common projection once before dispatching the two workers.
 // Standalone renderColumns still works when called without this step.
 void prepareView(View v,float wind);
@@ -53,6 +55,6 @@ void prepareView(View v,float wind);
 void paintGlass(Pixel* pixels,int first,int width);
 void render(Pixel *pixels, View v, float wind=0, bool fog=true, int second=demoSecond,int day=defaultDay);
 // Output pitch equals count. Keep view and wind constant for all strips of a frame.
-bool renderColumns(Pixel *pixels,int firstX,int count,View v,float wind=0,bool fog=true, int second=demoSecond,int day=defaultDay,Cache* cache=nullptr,bool footer=false);
+bool renderColumns(Pixel *pixels,int firstX,int count,View v,float wind=0,bool fog=true, int second=demoSecond,int day=defaultDay,Cache* cache=nullptr,bool footer=false,bool moving=false);
 }
 

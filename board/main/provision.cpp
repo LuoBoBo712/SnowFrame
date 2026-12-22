@@ -1,5 +1,5 @@
 #include "provision.h"
-#include "provision_portal.h"
+#include "station_memory.h"
 #include "network.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -23,21 +23,29 @@ namespace {
 using portal::Profile;
 constexpr char tag[]="setup";
 constexpr char apName[]="Gongga-Setup";
-constexpr char slot[]="station_v1";
+constexpr char slot[]="station_v2";
 constexpr uint32_t apAddress=0xc0a80401u;
 constexpr int64_t second=1000000LL;
 portMUX_TYPE lock=portMUX_INITIALIZER_UNLOCKED;
 Status view{};
-std::atomic<bool> online{false};
+enum class Link {Down, Associating, Assigned, Verified};
+std::atomic<Link> stationLink{Link::Down};
+bool online(){return stationLink.load()==Link::Verified;}
+void confirmLink(){
+    // A disconnect during a flash commit must win over the earlier IP event.
+    Link assigned=Link::Assigned;
+    stationLink.compare_exchange_strong(assigned,Link::Verified);
+}
 std::atomic<unsigned> clicks{0};
 esp_netif_t *sta=nullptr,*ap=nullptr;
 bool initialized=false,on=false,servicesStarted=false;
-bool haveSaved=false,autoIp=true;
-Profile saved{},candidate{};
+bool autoIp=true;
+station::Book saved{};
+station::Retry retry{};
+Profile candidate{};
 char key[193]{};
 int listener=-1;
-int64_t expiry=0,tryAt=0,tryUntil=0,closeAt=0,retryAt=0,serviceAt=0;
-int retrySeconds=5;
+int64_t expiry=0,tryAt=0,tryUntil=0,closeAt=0,serviceAt=0;
 enum class Phase {Idle,Pending,Checking,Failed,Stored,StorageError};
 Phase phase=Phase::Idle;
 const char* phaseText(){
@@ -53,14 +61,25 @@ void readSaved(){
     nvs_handle_t h;
     if(nvs_open("snow",NVS_READONLY,&h)!=ESP_OK)return;
     size_t n=sizeof saved;
-    haveSaved=nvs_get_blob(h,slot,&saved,&n)==ESP_OK && n==sizeof saved && portal::valid(saved);
-    if(!haveSaved){
+    if(nvs_get_blob(h,slot,&saved,&n)!=ESP_OK || n!=sizeof saved || !saved.valid()){
+        // Leave the old keys intact for rollback. A legacy single profile
+        // participates immediately, even before the first list update.
         saved={};
-        n=sizeof saved.name;
-        bool have=nvs_get_str(h,"ssid",saved.name,&n)==ESP_OK;
-        n=sizeof saved.password;
-        auto r=nvs_get_str(h,"pass",saved.password,&n);
-        haveSaved=have&&(r==ESP_OK||r==ESP_ERR_NVS_NOT_FOUND)&&portal::valid(saved);
+        auto& old=saved.entries[0];
+        n=sizeof old;
+        if(nvs_get_blob(h,"station_v1",&old,&n)==ESP_OK &&
+           n==sizeof old && portal::valid(old)){
+            saved.count=1;
+        }else{
+            old={};
+            n=sizeof old.name;
+            bool have=nvs_get_str(h,"ssid",old.name,&n)==ESP_OK;
+            n=sizeof old.password;
+            auto r=nvs_get_str(h,"pass",old.password,&n);
+            if(have&&(r==ESP_OK||r==ESP_ERR_NVS_NOT_FOUND)&&portal::valid(old))
+                saved.count=1;
+            else old={};
+        }
     }
     n=sizeof key;
     if(nvs_get_str(h,"windy",key,&n)!=ESP_OK)key[0]=0;
@@ -68,23 +87,39 @@ void readSaved(){
     nvs_get_u8(h,"auto_ip",&v);autoIp=v!=0;
     nvs_close(h);
 }
-bool commitCandidate(){
+bool storeBook(const station::Book& next){
     nvs_handle_t h;
     if(nvs_open("snow",NVS_READWRITE,&h)!=ESP_OK)return false;
-    // A single record keeps the password paired with its SSID across power loss.
-    bool ok=nvs_set_blob(h,slot,&candidate,sizeof candidate)==ESP_OK&&nvs_commit(h)==ESP_OK;
+    bool ok=nvs_set_blob(h,slot,&next,sizeof next)==ESP_OK && nvs_commit(h)==ESP_OK;
     nvs_close(h);
-    if(ok){saved=candidate;haveSaved=true;}
     return ok;
 }
+void clearLink(){
+    stationLink.store(Link::Down);
+}
 void event(void*,esp_event_base_t base,int32_t id,void* payload){
-    if(base==WIFI_EVENT && (id==WIFI_EVENT_STA_DISCONNECTED || id==WIFI_EVENT_STA_STOP))
-        online.store(false);
-    if(base==IP_EVENT && id==IP_EVENT_STA_LOST_IP)online.store(false);
+    if((base==WIFI_EVENT && (id==WIFI_EVENT_STA_DISCONNECTED || id==WIFI_EVENT_STA_STOP)) ||
+       (base==IP_EVENT && id==IP_EVENT_STA_LOST_IP)){
+        clearLink();
+    }
     if(base==IP_EVENT && id==IP_EVENT_STA_GOT_IP){
         auto* info=static_cast<ip_event_got_ip_t*>(payload);
-        if(info&&info->esp_netif==sta&&info->ip_info.ip.addr)online.store(true);
+        if(info&&info->esp_netif==sta&&info->ip_info.ip.addr){
+            Link expecting=Link::Associating;
+            stationLink.compare_exchange_strong(expecting,Link::Assigned);
+        }
     }
+}
+// Discard stale events from a previous attempt. Establish identity and
+// address on the actual station before saving or notifying network services.
+bool matches(const Profile& p){
+    if(stationLink.load()!=Link::Assigned)return false;
+    esp_netif_ip_info_t local{};
+    wifi_ap_record_t record{};
+    return esp_netif_get_ip_info(sta,&local)==ESP_OK && local.ip.addr &&
+           esp_wifi_sta_get_ap_info(&record)==ESP_OK &&
+           !strncmp(reinterpret_cast<const char*>(record.ssid),p.name,32) &&
+           stationLink.load()==Link::Assigned;
 }
 bool initialize(){
     if(initialized)return true;
@@ -131,31 +166,50 @@ bool startRadio(){
 }
 void stopRadio(){
     if(on)esp_wifi_stop();
-    on=false;online.store(false);
+    on=false;
+    clearLink();
+    retry={};
 }
 bool restoreStation(){
-    if(!haveSaved)return true;
-    if(!initialize()||esp_wifi_set_mode(WIFI_MODE_STA)!=ESP_OK||!setStation(saved)||!startRadio())return false;
-    retryAt=0;retrySeconds=5;
-    return true;
+    if(!saved.count)return true;
+    return initialize() && esp_wifi_set_mode(WIFI_MODE_STA)==ESP_OK && startRadio();
+}
+bool associate(const Profile& profile){
+    clearLink();
+    if(!setStation(profile))return false;
+    stationLink.store(Link::Associating);
+    if(esp_wifi_connect()==ESP_OK)return true;
+    clearLink();
+    return false;
 }
 void autoConnect(int64_t now){
-    if(!haveSaved)return;
-    if(!on){
-        if(now>=retryAt && !restoreStation())retryAt=now+30*second;
+    if(!saved.count||online())return;
+    if(retry.waiting){
+        const auto& current=saved.entries[retry.index];
+        if(matches(current)){
+            // A failed recency write must not break a working connection.
+            if(!saved.remember(current,storeBook))
+                ESP_LOGW(tag,"Network order could not be updated");
+            retry={};
+            confirmLink();
+            return;
+        }
+        if(stationLink.load()!=Link::Down&&now<retry.at)return;
+        esp_wifi_disconnect();
+        clearLink();
+        retry.reject(now,saved.count);
         return;
     }
-    if(online.load()){
-        retrySeconds=5;
-        if(!servicesStarted && now>=serviceAt){
-            servicesStarted=snow::startServices(key,autoIp)==ESP_OK;
-            serviceAt=now+10*second;
-            if(servicesStarted)portal::wipe(key,sizeof key);
-        }
-    }else if(now>=retryAt){
-        esp_wifi_connect();
-        retryAt=now+retrySeconds*second;
-        retrySeconds=retrySeconds>=30?60:retrySeconds*2;
+    if(now<retry.at)return;
+    if(!on&&!restoreStation()){retry.at=now+30*second;return;}
+    if(associate(saved.entries[retry.index]))retry.begin(now);
+    else retry.reject(now,saved.count);
+}
+void startServices(int64_t now){
+    if(!servicesStarted && now>=serviceAt){
+        servicesStarted=snow::startServices(key,autoIp)==ESP_OK;
+        serviceAt=now+10*second;
+        if(servicesStarted)portal::wipe(key,sizeof key);
     }
 }
 void publish(const Status& s){
@@ -191,12 +245,12 @@ void leave(){
     phase=Phase::Idle;expiry=0;
     publish({});
     portal::wipe(&candidate,sizeof candidate);
-    if(success&&online.load()&&esp_wifi_set_mode(WIFI_MODE_STA)==ESP_OK){
+    if(success&&online()&&esp_wifi_set_mode(WIFI_MODE_STA)==ESP_OK){
         // Station transition in worker restarts SNTP after AP shutdown.
     }else{
         stopRadio();
         if(initialized)esp_wifi_set_mode(WIFI_MODE_STA);
-        if(!restoreStation())retryAt=esp_timer_get_time()+30*second;
+        if(!restoreStation())retry.at=esp_timer_get_time()+30*second;
     }
     ESP_LOGI(tag,"Setup closed; saved=%d",success);
 }
@@ -310,29 +364,26 @@ void pollPage(){
 }
 void failed(Phase reason){
     esp_wifi_disconnect();
-    online.store(false);
+    clearLink();
     portal::wipe(&candidate,sizeof candidate);
     phase=reason;
     ESP_LOGI(tag,"Setup did not complete; ready for retry");
 }
 void checkAttempt(int64_t now){
     if(phase==Phase::Pending && now>=tryAt){
-        online.store(false);
-        if(!setStation(candidate)||esp_wifi_connect()!=ESP_OK){failed(Phase::Failed);return;}
+        if(!associate(candidate)){failed(Phase::Failed);return;}
         tryUntil=now+22*second;
         phase=Phase::Checking;
     }
     if(phase==Phase::Checking){
-        if(online.load()){
-            wifi_ap_record_t record{};
-            if(esp_wifi_sta_get_ap_info(&record)==ESP_OK&&
-               !strncmp(reinterpret_cast<char*>(record.ssid),candidate.name,32)){
-                if(!commitCandidate()){failed(Phase::StorageError);return;}
-                phase=Phase::Stored;
-                portal::wipe(&candidate,sizeof candidate);
-                closeAt=now+2*second;
-                return;
-            }
+        if(matches(candidate)){
+            if(!saved.remember(candidate,storeBook)){failed(Phase::StorageError);return;}
+            confirmLink();
+            retry={};
+            phase=Phase::Stored;
+            portal::wipe(&candidate,sizeof candidate);
+            closeAt=now+2*second;
+            return;
         }
         if(now>=tryUntil)failed(Phase::Failed);
     }
@@ -357,13 +408,14 @@ void worker(void*){
             checkAttempt(now);
             pollPage();
         }else {
-            const bool up=online.load();
+            autoConnect(now);
+            const bool up=online();
             if(up!=link){
                 link=up;
                 snow::stationReady(up);
                 if(up&&servicesStarted)esp_netif_sntp_start();
             }
-            autoConnect(now);
+            if(up)startServices(now);
         }
         if(listener>=0&&link){link=false;snow::stationReady(false);}
         vTaskDelay(pdMS_TO_TICKS(listener>=0?25:180));
@@ -379,7 +431,7 @@ Status status(){
     portENTER_CRITICAL(&lock);
     Status s=view;
     portEXIT_CRITICAL(&lock);
-    s.connected=online.load();
+    s.connected=online();
     s.synced=snow::services().sync==snow::Sync::Online;
     return s;
 }

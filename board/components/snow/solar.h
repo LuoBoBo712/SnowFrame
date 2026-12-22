@@ -1,5 +1,6 @@
 #pragma once
 #include "horizon.h"
+#include "namcha_horizon.h"
 #include "meili_horizon.h"
 #ifdef __wasm__
 extern "C" {
@@ -16,14 +17,20 @@ namespace snow {
 // Azimuth clockwise from geographic north. Declination and equation of time
 // use NOAA/Meeus equations evaluated at the UTC instant, not a fixed ordinal day.
 constexpr double rad=.017453292519943295;
-inline bool isMeili=false;
+inline bool isNamcha=false,isMeili=false;
+inline unsigned siteIndex(){return isNamcha?2:isMeili?1:0;}
+// Only the pictured Namcha day is fixed. Do not change the device calendar,
+// panel date, forecast time, or the solar calculations for other peaks.
+constexpr int namchaSpringDay=20900; // 2027-03-23, the Suosong Lights spring bake
+inline int lightDay(int calendarDay){return isNamcha?namchaSpringDay:calendarDay;}
 inline bool animateSun=false;
 inline double lat=29.59521,lon=101.87889;
 // Set only from the render owner, with both workers drained.
-inline void setSite(bool meili){
+inline void setSite(bool namcha,bool meili=false){
     isMeili=meili;
-    lat=meili?28.438333333333333:29.59521;
-    lon=meili?98.68250:101.87889;
+    isNamcha=namcha;
+    lat=namcha?29.630833333:meili?28.438333333333333:29.59521;
+    lon=namcha?95.058611111:meili?98.6825:101.87889;
 }
 constexpr int defaultDay=20802; // 2026-12-15
 constexpr int demoSecond=17*3600+33*60; // local alpenglow, before RTC or SNTP is valid
@@ -50,7 +57,7 @@ inline Sun sunAt(int day,double sec){
 }
 inline double ridge(double az){
     double f=az*4;int i=int(f);f-=i;
-    const auto* h=isMeili?meiliHorizon100:horizon100;
+    const auto* h=isNamcha?namchaHorizon100:isMeili?meiliHorizon100:horizon100;
     return .01*((1-f)*h[i%1440]+f*h[(i+1)%1440]);
 }
 // Standard upper limb contact at -0.833 degrees. For the elevated summit,
@@ -68,10 +75,10 @@ inline double crossing(int day,bool west,double elevation,bool terrain=false){
 // One date/site cache for both normal operation and the accelerated day.
 inline int firstContact(int day){
     static int cachedDay=-1,second=0;
-    static bool east=false;
-    if(cachedDay!=day || east!=isMeili){
+    static unsigned site=0;
+    if(cachedDay!=day || site!=siteIndex()){
         second=int(crossing(day,false,0,true)+.5);
-        cachedDay=day;east=isMeili;
+        cachedDay=day;site=siteIndex();
     }
     return second;
 }
@@ -90,6 +97,7 @@ inline unsigned dawnRose(int day,int second){
 }
 struct Events{int rise,set,first,last,morning,evening,noon;};
 inline Events events(int day){
+    day=lightDay(day);
     double t=13*3600.;
     for(int i=0;i<3;i++)t-=240*sunAt(day,t).hour;
     return {int(crossing(day,false,-.833)+.5),int(crossing(day,true,-.833)+.5),
