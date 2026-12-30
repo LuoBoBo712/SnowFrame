@@ -18,6 +18,11 @@
 #define ESP_PLATFORM 1
 constexpr unsigned MALLOC_CAP_SPIRAM=1,MALLOC_CAP_8BIT=2,MALLOC_CAP_INTERNAL=4;
 void* heap_caps_malloc(size_t,int);
+void* heap_caps_calloc(size_t n,size_t size,int flags){
+    void* ptr=heap_caps_malloc(n*size,flags);
+    if(ptr)memset(ptr,0,n*size);
+    return ptr;
+}
 void heap_caps_free(void*);
 unsigned heap_caps_get_free_size(int);
 constexpr int ESP_OK=0,ESP_ERR_NO_MEM=1;
@@ -145,7 +150,7 @@ struct fakeStat {long long st_size;unsigned st_mode;};
 int fakeStat(const char* path,struct fakeStat* out){
     using namespace test;
     ++stats;
-    if(!strcmp(path,"/tf/NAMCHA.BIN")){errno=ENOENT;return -1;}
+    if(!strncmp(path,"/tf/W",5)){errno=ENOENT;return -1;}
     File& f=find(path);
     if(f.missing){errno=ENOENT;return -1;}
     out->st_size=static_cast<long long>(f.size)+f.delta;
@@ -311,7 +316,7 @@ void checkInterleaving(){
     gallery::probe();auto before=stats;
     interleave(0);expect(0);
     assert(stats==before && gallery::status().card==Card::Missing);
-    worker();assert(stats==before+2 && gallery::status().card==Card::Ready);
+    worker();assert(stats==before+29 && gallery::status().card==Card::Ready);
     badByte=true;count=checks;interleave(1);badByte=false;expect(2);
     assert(pumps==blocks(1)+1 && checks==count+1 && gallery::status().card==Card::Error);
     shortRead=true;interleave(0);shortRead=false;expect(2);
@@ -329,9 +334,9 @@ int main(){
     scenecard::scanned(false);choose(1);worker(false);expect(2);
     assert(gallery::status().card==Card::Missing);
     rescan();worker();expect(2);
-    assert(stats==3 && !total && !reads && !allocations);
+    assert(stats==30 && !total && !reads && !allocations);
     for(auto& f:files)assert(!f.opens);
-    puts("Boot: Meili, 3 stat calls, zero TF reads, zero TF allocations");
+    puts("Boot: Meili, 30 stat calls, zero TF reads, zero TF allocations");
     assert(gallery::status().namchaCard==Card::Missing);
     choose(3);expect(2);
     for(int i:{0,1,0,2,1,0,1,2,0,2}){
@@ -355,7 +360,7 @@ int main(){
     pack(1).missing=false;
     auto preProbeStats=stats;
     gallery::probe();worker();expect(2);
-    assert(gallery::status().card==Card::Ready && stats==preProbeStats+2);
+    assert(gallery::status().card==Card::Ready && stats==preProbeStats+29);
     puts("Rescan: missing, wrong size, active removal, recovery, picker retry and disappearance before open passed");
     badByte=true;auto count=checks;fail(0,Card::Error);assert(checks==count+1);badByte=false;
     // Opening the picker retries the cheap stat check. It must not

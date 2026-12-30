@@ -47,6 +47,9 @@ bool selectWide(bool far,const unsigned char* payload);
 // The built-in pack is always available to detach the active TF pack.
 bool selectMeili(const unsigned char* payload);
 bool selectNamcha(const unsigned char* payload);
+// The caller must have verified worlds[scene-4].size and .sha before bind.
+bool selectWorld(int scene,const unsigned char* payload);
+bool selectEverest(const unsigned char* payload);
 // Compute the common projection once before dispatching the two workers.
 // Standalone renderColumns still works when called without this step.
 void prepareView(View v,float wind);

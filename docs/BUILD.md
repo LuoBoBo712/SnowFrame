@@ -12,7 +12,7 @@ py -3.12 -m venv .venv
 .\.venv\Scripts\python.exe tools/build_firmware.py --work-root C:\sf-temp
 ```
 
-构建过程会核对三个场景包的长度和 SHA-256、根目录与板端资源的一致性、应用容量、镜像类型和分区表。输出在 `dist/payload/`，不会打开串口。镜像中含编译时间等字段，不同构建的 SHA-256 可以不同。
+构建过程会核对31 个场景包的长度和 SHA-256、根目录与板端资源的一致性、应用容量、镜像类型和分区表。输出在 `dist/payload/`，不会打开串口。镜像中含编译时间等字段，不同构建的 SHA-256 可以不同。
 
 | 文件或用途 | 起始地址 | 说明 |
 | --- | --- | --- |
@@ -35,16 +35,18 @@ py -3.12 -m venv installer/.venv
 .\installer\.venv\Scripts\python.exe installer/test_engine.py -v
 ```
 
-打包会嵌入公开版三份镜像、两份贡嘎场景文件、清单、授权声明和串口工具。构建末尾自动运行 EXE 的 `--self-test`，只检查 GUI、资源与校验，不执行刷机。模拟测试通过内存 Flash 调用 esptool 写入逻辑，不需要硬件。修改版本时同步更新镜像标识、文件名、GUI 版本号及分区约束。
+打包会嵌入公开版三份镜像、30 个 TF 场景文件、清单、授权声明和串口工具。构建末尾自动运行 EXE 的 `--self-test`，只检查 GUI、资源与校验，不执行刷机。模拟测试通过内存 Flash 调用 esptool 写入逻辑，不需要硬件。修改版本时同步更新镜像标识、文件名、GUI 版本号及分区约束。
 
 ## 3. 浏览器预览与渲染测试
 
-开发时可用 Zig 0.14.1、Python、NumPy 和 FFmpeg 运行以下命令。Zig 可通过 PATH 或 ZIG 环境变量指定。测试使用主机模拟 TF 文件和设备，不需要实际开发板。
+开发时可用 Zig 0.13.0、Python、NumPy 和 FFmpeg 运行以下命令。Zig 可通过 PATH 或 ZIG 环境变量指定。测试使用主机模拟 TF 文件和设备，不需要实际开发板。
 
 ```powershell
 python preview/build.py . -o dist/SnowFrame-Preview.html
 python tests/predawn.py --output dist/dawn
+python tests/frames58.py
 python tests/scenecard.py
+python tools/package_tf.py
 python tests/gallery_ui.py
 python tests/interaction.py
 python tests/drag53/check.py
@@ -59,9 +61,11 @@ python tests/three_scenes.py
 
 操作演示默认输出 dist/SnowFrame-UI.mp4。网页使用 WebAssembly 和内嵌资源，时钟面板的天气与电量为示意。晨光测试覆盖三景、三个日期、实时和演示两种时间轴。
 
-## 4. 地形与贴图
+## 4. 资源和版本对应
 
-- `source/` 保存贡嘎投影、菜单图和预计算光照权重。用 NumPy 运行 `python pack_wide.py`、`python pack_meili.py` 可重建贡嘎远景与板载梅里。执行 python tools/pack_close.py，从现有投影表导出贡嘎近景。三份资源都同时放在根目录和 board/main。根目录的 GGWIDE.BIN 在 board/main 中叫 GGINSTALL.BIN。
-- `bake_close.py` 从贡嘎投影重建近景，`bake_rose.py` 使用现有权重重建晨光调色板。需要 NumPy、SciPy，近景还需 Python 的 ziglang 包。
-- `terrain/` 是梅里东壁离线地形处理代码。原始卫星影像、完整高程瓦片和数百 MB 中间缓存未放进 Git。数据源及时间见同目录 JSON，许可见 [第三方声明](../THIRD_PARTY.md)。深度重烘焙须另装 rasterio、pyproj、NumPy、SciPy、Numba 和 Pillow。
-- 从根目录执行 `python terrain/fetch_dem.py`，在 terrain/optical 下执行 `python get_meili.py`。回到根目录，依次执行 terrain 下的 geometry.py、relief.py、plates.py、material.py、sun.py 和 light.py，再执行 pack_meili.py、bake_light.py 和 bake_rose.py。计算耗时和内存占用较大，需 Zig C++ 或 g++。数据源变化可能导致差异，重烘焙请在独立分支操作并更新有关校验值。这条完整地形重建流程未作为发布验收项。
+- 本版可直接用仓库内资源编译。梅里打包进应用，板端的 GGCLOSE.BIN 和 GGINSTALL.BIN 仅用于开发与校验，写卡请使用 scenes 目录里的 GRCLOSE.BIN、GRWIDE.BIN 和 W04.BIN 到 W31.BIN。内存中同时只保留一个外置场景。
+- [场景目录](../scenes/README.md)给出机位和文件的对应关系。[打包脚本](../tools/package_tf.py)只提取已通过校验的文件，压缩包还附有授权和使用说明。
+- 用 Pillow 13 和 Noto Sans SC 可变字体执行 python tools/relief_menu.py --font NotoSansSC-VF.ttf，从 source/menu-inputs 的紧凑图集重建菜单。修改机位顺序时需同时核对场景编号及标定数据。
+- 世界雪峰与珠峰三机位用 7 × 7 子射线采样，梅里和贡嘎用 3 × 3。高程与光学影像经过插值、雪槽细化和遮挡预计算，视觉细分不能提高源数据的测量精度。详见 [数据许可](../THIRD_PARTY.md)。
+- [world_packs.py](../tools/world_packs.py) 记录了将独立机位的 EVEREST.BIN、地平线与星表合并为外卡包的步骤。输入为含 catalog.json、checks/manifest.json 与 scenes 子目录的离线烘焙工程，仓库提供直接可用的合并成品。源影像、完整高程瓦片和离线工程没有打入安装器。
+- terrain、source 和根目录的烘焙脚本保留早期梅里与贡嘎的投影流程，需要 NumPy、SciPy、rasterio、pyproj 等。它们会覆盖同名文件，无法直接重建本次精修成果，请在单独分支中实验。

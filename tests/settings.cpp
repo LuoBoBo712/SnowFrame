@@ -222,23 +222,23 @@ void sideMenus(){
     assert(gallery::probes==probes && music::scans==rescans);
     right();assert(!visible()&&!g.far&&!gallery::requests);
     left();
-    for(int y:{79,158,163,242,247,326,331,410}){
+    for(int y:{142,147,210,215,278,283,346,351,414,430}){
         tap(225,y);assert(visible()&&!gallery::requests);
     }
     tap(79,277);assert(!visible()&&g.far&&!g.meili&&gallery::requests==1);
     left();screenshot("gallery-far.ppm");
-    tap(314,213);assert(!visible()&&!g.far&&!g.meili&&gallery::requests==2);
+    tap(314,189);assert(!visible()&&!g.far&&!g.meili&&gallery::requests==2);
     left();
     for(auto state:{Card::Checking,Card::Missing,Card::Error}){
         unsigned previous=revision();g.card=state;tick();
         assert(revision()>previous);
-        tap(307,315);
+        tap(307,244);
         assert(visible()&&!g.far&&gallery::requests==2);
         screenshot(state==Card::Missing?"gallery-missing.ppm":
             state==Card::Error?"gallery-error.ppm":"gallery-checking.ppm");
     }
     // A card becoming unavailable before release must not select the far view.
-    g.card=Card::Ready;tick(277,296);g.card=Card::Error;idle();
+    g.card=Card::Ready;tick(277,265);g.card=Card::Error;idle();
     assert(visible()&&!g.far&&gallery::requests==2);
     // Move back to the internal scene. A close-card scan must not be
     // mistaken for the old Meili TF probe.
@@ -255,11 +255,11 @@ void sideMenus(){
     }
     g.closeCard=Card::Ready;tick(240,209);g.closeCard=Card::Error;idle();
     assert(visible()&&g.meili&&gallery::requests==3);
-    g.card=g.closeCard=g.namchaCard=Card::Missing;tick();
+    gallery::worlds.fill(Card::Missing);g.card=g.closeCard=Card::Missing;tick();
     screenshot("gallery-no-files.ppm");
-    g.card=g.closeCard=Card::Ready;tick();
+    gallery::worlds.fill(Card::Ready);g.card=g.closeCard=Card::Ready;tick();
     screenshot("gallery-public.ppm");
-    g.card=g.closeCard=Card::Missing;tick();
+    gallery::worlds.fill(Card::Missing);g.card=g.closeCard=Card::Missing;tick();
     // Reopening after an unmounted card retries the mount exactly once.
     const auto oldState=music::test.state;
     music::test.state=music::State::NoCard;
@@ -267,44 +267,70 @@ void sideMenus(){
     left();idle(60);assert(visible());
     assert(gallery::probes==probes+2 && music::scans==rescans+1);
     music::test.state=oldState;
-    for(int y:{205,287,369}){
+    for(int y:{205,247,308,369}){
         tap(240,y);assert(visible()&&g.meili&&gallery::requests==3);
     }
-    g.card=g.closeCard=g.namchaCard=Card::Checking;tick();
+    gallery::worlds.fill(Card::Checking);g.card=g.closeCard=Card::Checking;tick();
     screenshot("gallery-meili-only.ppm");
-    g.closeCard=Card::Ready;tick();tap(240,210);
+    g.closeCard=Card::Ready;tick();tap(240,187);
     assert(!visible()&&!g.meili&&!g.far&&gallery::requests==4);
     left();tap(240,112);assert(!visible()&&g.meili&&!g.far&&gallery::requests==5);
-    g.card=g.namchaCard=Card::Ready;left();screenshot("gallery-meili.ppm");tap(422,46);assert(!visible());
+    g.card=Card::Ready;gallery::worlds.fill(Card::Ready);left();screenshot("gallery-meili.ppm");tap(422,46);assert(!visible());
     right();screenshot("gallery-meili-demo-off.ppm");tap(396,336);
     assert(!visible()&&g.demo&&gallery::changes==3);
     right();screenshot("gallery-meili-demo-on.ppm");tap(396,336);
     assert(!visible()&&!g.demo&&gallery::changes==4);
-    left();tap(408,297);assert(!visible()&&g.far&&!g.meili&&gallery::requests==6);
+    left();tap(408,244);assert(!visible()&&g.far&&!g.meili&&gallery::requests==6);
     g.closeCard=Card::Missing;
     left();tap(240,209);assert(visible()&&!g.meili&&gallery::requests==6);
-    tap(240,302);assert(!visible()&&g.far&&gallery::requests==7);
+    tap(240,244);assert(!visible()&&g.far&&gallery::requests==7);
     g.closeCard=Card::Ready;
     left();
     for(auto state:{Card::Checking,Card::Missing,Card::Error}){
         unsigned before=revision();
-        g.namchaCard=state;tick();assert(revision()>before);
-        tap(303,370);assert(visible()&&g.far&&!g.namcha&&gallery::requests==7);
-        if(state==Card::Missing)screenshot("gallery-namcha-missing.ppm");
+        gallery::worlds[0]=state;tick();assert(revision()>before);
+        tap(303,308);assert(visible()&&g.far&&g.scene!=4&&gallery::requests==7);
+        if(state==Card::Missing)screenshot("gallery-everest-missing.ppm");
     }
-    g.namchaCard=Card::Ready;tick(210,340);g.namchaCard=Card::Missing;idle();
-    assert(visible()&&g.far&&!g.namcha&&gallery::requests==7);
-    g.namchaCard=Card::Ready;tick(210,370);g.namchaCard=Card::Error;idle();
-    assert(visible()&&!g.namcha&&gallery::requests==7);
-    g.namchaCard=Card::Ready;tick();tap(210,370);
-    assert(!visible()&&g.namcha&&!g.far&&!g.meili&&gallery::requests==8);
-    left();screenshot("gallery-namcha.ppm");right();
-    right();screenshot("gallery-namcha-demo-off.ppm");tap(396,336);
+    gallery::worlds[0]=Card::Ready;tick(210,340);gallery::worlds[0]=Card::Missing;idle();
+    assert(visible()&&g.far&&g.scene!=4&&gallery::requests==7);
+    gallery::worlds[0]=Card::Ready;tick(210,308);gallery::worlds[0]=Card::Error;idle();
+    assert(visible()&&g.scene!=4&&gallery::requests==7);
+    gallery::worlds[0]=Card::Ready;tick();tap(210,308);
+    assert(!visible()&&g.scene==4&&!g.far&&!g.meili&&gallery::requests==8);
+    left();screenshot("gallery-everest.ppm");right();
+    right();screenshot("gallery-everest-demo-off.ppm");tap(396,336);
     assert(!visible()&&g.demo&&gallery::changes==5);
-    right();screenshot("gallery-namcha-demo-on.ppm");tap(396,336);
+    right();screenshot("gallery-everest-demo-on.ppm");tap(396,336);
     assert(!visible()&&!g.demo&&gallery::changes==6);
+    // Walk all seven pages. A fresh left swipe must reopen at the
+    // selected scene, including across non-contiguous scene IDs.
+    int expectedRequests=gallery::requests;
+    for(int slot=0;slot<31;++slot){
+        left();
+        if(slot && slot%5==0)tap(340,46);
+        if(slot==30){
+            for(int y:{170,250,310,379}){
+                tap(225,y);
+                assert(visible() && gallery::requests==expectedRequests);
+            }
+        }
+        const int id=slot==0?2:slot==1?0:slot==2?1:slot+1;
+        tap(225,111+(slot%5)*68);
+        ++expectedRequests;
+        assert(!visible() && g.scene==id && gallery::requests==expectedRequests);
+        // Rendering checks all title glyphs and the image bounds for every scene.
+        std::vector<P> pixels(480*480);
+        right();paint(pixels.data(),0,480);left();
+        assert(!visible());
+    }
+    left();tap(340,46);tap(216,46); // last -> first -> last
+    tap(225,111);assert(!visible() && g.scene==31);
+    left();tap(340,46);tap(225,111);assert(!visible() && g.scene==2);
+    left();tap(216,46);tap(225,111);assert(!visible() && g.scene==31);
+    left();tap(340,46);tap(225,111);assert(!visible() && g.scene==2);
     assert(music::starts==plays && provision::toggles==settings);
-    puts("gallery: internal Meili + TF close/wide/Namcha, all independent checking/missing/error states, no-card UI, three demo strips, swipe, tap and cancellation OK");
+    puts("gallery: 31 scenes, seven pages, wrap, partial last page, no-card states, demo strips, swipe, tap and cancellation OK");
 }
 // Simulate a stalled render task: a tap, hide and reopen may all arrive
 // before the next service() call. The old tap must not reach the player.
@@ -468,11 +494,11 @@ void rotatedGestures(){
         point(320,221);held(Page::Demo,210);idle();assert(visible());
         point(384,337);idle();assert(!visible()&&gallery::fake.demo!=prevDemo);
         point(369,321);point(112,328);held(Page::Mountains,257);idle();assert(visible());
-        point(240,prevFar?202:291);idle();assert(!visible()&&gallery::fake.far!=prevFar&&!gallery::fake.meili);
+        point(240,prevFar?202:244);idle();assert(!visible()&&gallery::fake.far!=prevFar&&!gallery::fake.meili);
         point(369,321);point(112,328);idle();assert(visible());
         point(240,123);idle();assert(!visible()&&!gallery::fake.far&&gallery::fake.meili);
         point(369,321);point(112,328);idle();assert(visible());
-        point(240,372);idle();assert(!visible()&&gallery::fake.namcha&&!gallery::fake.meili);
+        point(240,372);idle();assert(!visible()&&gallery::fake.scene==5&&!gallery::fake.meili);
         point(240,15);
         assert(touching());
         point(240,126);held(Page::Settings,111);point(240,226);idle(30);

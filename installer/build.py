@@ -12,11 +12,12 @@ import engine
 root = Path(__file__).resolve().parents[1]
 os.chdir(root)
 payload = root / "dist/payload"
+source = root / "scenes"
 hashes = {name: hashlib.sha256((payload/name).read_bytes()).hexdigest() for name in engine.FILES.values()}
-hashes.update({name: hashlib.sha256((root/name).read_bytes()).hexdigest() for name in engine.SCENES})
+hashes.update({name: hashlib.sha256((source/name).read_bytes()).hexdigest() for name in engine.SCENES})
 (payload/"sha256.json").write_text(json.dumps(hashes, indent=2), "utf8")
 engine.images(payload)
-engine.scenes(payload, root)
+engine.scenes(payload, source)
 notices = [f"SnowFrame {engine.VERSION}   /   GPL-3.0-only installer   /   MIT original firmware",
            f"Corresponding source: https://github.com/LuoBoBo712/SnowFrame/tree/v{engine.VERSION}"]
 for path in ("THIRD_PARTY.md","LICENSE","installer/LICENSE","board/components/snow/OFL.txt",
@@ -38,7 +39,7 @@ subprocess.run([sys.executable,"-m","PyInstaller","--noconfirm","--clean","--one
                 "--noupx","--name",name,"--workpath","build","--specpath",".",
                 "--icon","docs/predawn-red.png","--collect-all","esptool",
                 "--add-data","docs/predawn-red.png:docs",
-                *[arg for f in engine.SCENES for arg in ("--add-data", f+":scenes")],
+                *[arg for f in engine.SCENES for arg in ("--add-data", "scenes/"+f+":scenes")],
                 *[arg for f in (*engine.FILES.values(),"sha256.json","notices.txt")
                   for arg in ("--add-data","dist/payload/"+f+":payload")],
                 "installer/app.py"],check=True)

@@ -18,7 +18,8 @@ namespace snow {
 namespace {
 portMUX_TYPE guard=portMUX_INITIALIZER_UNLOCKED;
 WeatherCache cache;
-bool station=false;
+bool station=false,paused=false,requestActive=false;
+TaskHandle_t weatherTask=nullptr;
 unsigned networkId=0;
 constexpr char tag[]="gongga";
 long long lastSync=-1;
@@ -95,10 +96,28 @@ bool updateMeteo(const Place& p,Weather& out,long long& valid){
 }
 bool link(unsigned &id){
     portENTER_CRITICAL(&guard);
-    id=networkId;bool up=station;
+    id=networkId;bool up=station&&!paused;
     portEXIT_CRITICAL(&guard);
     return up;
 }
+// Only one worker owns HTTP. Acquire under the same lock as pauseServices()
+// so a request cannot start between the idle test and esp_wifi_stop().
+struct WeatherCycle {
+    bool active;
+    explicit WeatherCycle(unsigned &id){
+        portENTER_CRITICAL(&guard);
+        id=networkId;
+        active=station&&!paused;
+        if(active)requestActive=true;
+        portEXIT_CRITICAL(&guard);
+    }
+    ~WeatherCycle(){
+        if(!active)return;
+        portENTER_CRITICAL(&guard);
+        requestActive=false;
+        portEXIT_CRITICAL(&guard);
+    }
+};
 void worker(void*){
     Place p;
     unsigned previous=0;
@@ -106,9 +125,10 @@ void worker(void*){
     bool detected=false;
     int backoff=30;
     for(;;){
-        vTaskDelay(pdMS_TO_TICKS(1000));
         unsigned id;
-        if(!link(id)||time(nullptr)<1735689600LL)continue;
+        ulTaskNotifyTake(pdTRUE,link(id)?pdMS_TO_TICKS(1000):portMAX_DELAY);
+        WeatherCycle cycle(id);
+        if(!cycle.active||time(nullptr)<1735689600LL)continue;
         const auto now=uptime();
         if(id!=previous){
             p=Place{};detected=false;previous=id;
@@ -138,7 +158,10 @@ void worker(void*){
             w.meteo=false;
             ok=updateWindy(p,w);
         }
-        if(!ok)ok=updateMeteo(p,w,valid);
+        if(!ok){
+            if(!link(current)||current!=id)continue;
+            ok=updateMeteo(p,w,valid);
+        }
         const auto end=uptime();
         portENTER_CRITICAL(&guard);
         const bool same=station&&id==networkId;
@@ -155,14 +178,23 @@ void worker(void*){
     }
 }
 }
+bool pauseServices(){
+    portENTER_CRITICAL(&guard);
+    paused=true;
+    const bool idle=!requestActive;
+    portEXIT_CRITICAL(&guard);
+    return idle;
+}
 void stationReady(bool online){
     portENTER_CRITICAL(&guard);
+    paused=false;
     if(station!=online){
         station=online;
         ++networkId;
         if(!online)cache.miss();
     }
     portEXIT_CRITICAL(&guard);
+    if(online&&weatherTask)xTaskNotifyGive(weatherTask);
 }
 bool cacheHangzhou(const char* json,int size){
     long long valid=0;
@@ -170,7 +202,7 @@ bool cacheHangzhou(const char* json,int size){
     if(!hangzhouSnapshot(json,size,time(nullptr),w,valid))return false;
     auto at=uptime();
     portENTER_CRITICAL(&guard);
-    bool accept=!station && (cache.received<0 || valid>=cache.utc);
+    bool accept=(!station||paused) && (cache.received<0 || valid>=cache.utc);
     if(accept)cache.put(w,valid,at);
     portEXIT_CRITICAL(&guard);
     return accept;
@@ -178,7 +210,7 @@ bool cacheHangzhou(const char* json,int size){
 Snapshot services(){
     portENTER_CRITICAL(&guard);
     auto data=cache;auto when=lastSync;
-    const bool online=station;
+    const bool online=station&&!paused;
     portEXIT_CRITICAL(&guard);
     const auto now=uptime();
     auto w=data.read(now,time(nullptr),online);
@@ -200,7 +232,7 @@ esp_err_t startServices(const char* key,bool locate){
     autoLocate=locate;
     if(key)strcpy(pointKey,key);
     // TLS buffers live in PSRAM via sdkconfig. Keep the task stack internal.
-    if(xTaskCreatePinnedToCore(worker,"gongga_weather",10240,nullptr,2,nullptr,0)!=pdPASS){
+    if(xTaskCreatePinnedToCore(worker,"gongga_weather",10240,nullptr,2,&weatherTask,0)!=pdPASS){
         esp_netif_sntp_deinit();started=false;
         ESP_LOGW(tag,"Weather task not started");
         return ESP_ERR_NO_MEM;

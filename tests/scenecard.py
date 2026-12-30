@@ -1,4 +1,4 @@
-"""Run V0.53's production gallery, TF worker and renderer against public assets.
+"""Run V0.58's production gallery, TF worker and renderer against public assets.
 
 Requires Zig C++ and Python 3. No ESP-IDF, connected board or actual TF card
 is needed. The test uses temporary pack copies and in-memory file faults.
@@ -14,14 +14,14 @@ root = Path(__file__).resolve().parents[1]
 main = root / "board/main"
 snow = root / "board/components/snow"
 assets = [
-    ("GGCLOSE.BIN", "GGCLOSE.BIN", "close"),
-    ("GGWIDE.BIN", "GGINSTALL.BIN", "wide"),
+    ("GRCLOSE.BIN", "GGCLOSE.BIN", "close"),
+    ("GRWIDE.BIN", "GGINSTALL.BIN", "wide"),
     ("MEILI30.BIN", "MEILI30.BIN", "meili"),
 ]
 
 with tempfile.TemporaryDirectory(prefix="snowframe-card-") as folder:
     tmp = Path(folder)
-    for name in ("esp_log.h", "esp_timer.h", "esp_err.h", "esp_heap_caps.h", "mbedtls/sha256.h"):
+    for name in ("esp_attr.h", "esp_log.h", "esp_timer.h", "esp_err.h", "esp_heap_caps.h", "mbedtls/sha256.h"):
         path = tmp / name
         path.parent.mkdir(exist_ok=True)
         path.write_text("// See tests/scenecard.cpp\n", encoding="ascii")
@@ -30,7 +30,7 @@ with tempfile.TemporaryDirectory(prefix="snowframe-card-") as folder:
     # The mock stream compares all bytes in order and uses these digests.
     rows = []
     for name, source, tag in assets:
-        data = (root / name).read_bytes()
+        data = (root / ("" if tag == "meili" else "scenes") / name).read_bytes()
         digest = sha256(data).digest()
         header = (main / f"{tag}_meta.h").read_text(encoding="ascii")
         size = re.search(rf"{tag}Size\s*=\s*(\d+)", header)

@@ -1,6 +1,7 @@
 
 #ifdef ESP_PLATFORM
 #include "esp_heap_caps.h"
+#include "esp_attr.h"
 #ifdef __XTENSA__
 #include "esp_timer.h"
 #endif
@@ -11,6 +12,7 @@
 #include "../../main/wide_meta.h"
 #include "../../main/namcha_meta.h"
 #include "../../main/meili_meta.h"
+#include "../../main/everest_meta.h"
 #include "clock.h"
 #ifdef __wasm__
 #define memcpy __builtin_memcpy
@@ -79,11 +81,16 @@ constexpr int PlateWidth=560,Pad=40,Planes=37;
 #include "well.inc"
 #include "direct.inc"
 static_assert(sizeof(directData)==3*23*4096);
+#include "gongga_close_cover.inc"
+#include "gongga_wide_cover.inc"
+static_assert(sizeof(gongga_close_cover)==Planes*PlateWidth);
+static_assert(sizeof(gongga_wide_cover)==Planes*PlateWidth);
+// Keep summitCover null on Gongga: the lens shift and star map rely on it.
 static const unsigned char* summitCover=nullptr;
 static const unsigned char* valleyClouds=nullptr;
 static constexpr unsigned fogHeight=78;
 static_assert(namcha_clouds+2*PlateWidth*fogHeight<=namchaSize);
-// The four cameras share projection geometry, the glass and the worker buffers.
+// All five cameras share projection geometry, the glass and the worker buffers.
 // No card data is read by either DMA producer.
 static bool distant=false;
 static const Pixel *sceneKeys=nullptr,*sceneDaily=nullptr;
@@ -153,7 +160,22 @@ static_assert(close_ink>=close_strips+stripBytes);
 static_assert(close_keys>=close_ink+nearTexels*sizeof(Pixel));
 static_assert(close_daily>=close_keys+51*InkCount*sizeof(Pixel));
 static_assert(closeSize==close_daily+sizeof(daily));
-constexpr unsigned maxTexels=nearTexels>namchaTexels?nearTexels:namchaTexels;
+constexpr unsigned previousMax=nearTexels>namchaTexels?nearTexels:namchaTexels;
+constexpr unsigned maxTexels=worldMaxTexels>previousMax?worldMaxTexels:previousMax;
+static_assert(everestSwatches==wideSwatches);
+static_assert(everest_coverage>=everest_strips+stripBytes);
+static_assert(everest_ink>=everest_coverage+Planes*PlateWidth);
+constexpr bool validWorldLayouts(){
+    for(const auto& m: worlds){
+        if(m.texels>worldMaxTexels||m.keys<everest_ink+m.texels*sizeof(Pixel)||
+           m.daily<m.keys+51*everestSwatches*sizeof(Pixel)||
+           m.horizon!=m.daily+sizeof(daily)||m.points!=m.horizon+1440*2||
+           m.starts<m.points||(m.starts-m.points)%20||
+           m.ids!=m.starts+145*2||m.ids>=m.size||m.size%16)return false;
+    }
+    return true;
+}
+static_assert(validWorldLayouts());
 static_assert(meiliTexels<=maxTexels && meiliSwatches<=wideSwatches);
 static_assert(meili_coverage>=meili_strips+stripBytes);
 static_assert(meili_ink>=meili_coverage+Planes*PlateWidth);
@@ -251,7 +273,7 @@ static inline Pixel skyIndex(int i){
         if(base>=160)base=at[-4*568];
         if(base>=160)base=at[7]<160?at[7]:159;
     }
-    if(isNamcha||isMeili){
+    if(summitCover){
         // This spatial index only changes when the model changes.
         // Keep a subtle stable ordered dither locked to the rear window.
         unsigned hash=unsigned(i)*2654435761u;
@@ -282,7 +304,7 @@ static inline Pixel skySample(unsigned entry,int i){
 #endif
         if(skyShade[i])p=blend(p,0,skyShade[i]);
 #ifdef SNOWFRAME_REFERENCE_STARS
-    }else if((isNamcha||isMeili)&&(entry>>13)&&starCoverage){
+    }else if(summitCover&&(entry>>13)&&starCoverage){
         p=blend(p,skyLight[skyMap[(i/Height+44)*568+i%Height+44]],starCoverage);
 #endif
     }
@@ -304,7 +326,21 @@ static CloseCache closeCache{};
 static bool fastXY=false;
 static bool verifyXY() __attribute__((noinline));
 #endif
+#ifdef ESP_PLATFORM
+static Pixel *lampScratch=nullptr;
+#endif
 static void startImages(){
+#ifdef ESP_PLATFORM
+    // Keep non-hot scratch in PSRAM. Allocate once before the first render
+    // so neither power transitions nor scene changes fragment the heap.
+    lampScratch=static_cast<Pixel*>(heap_caps_calloc(3*namchaLampColors,sizeof(Pixel),MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT));
+    ESP_ERROR_CHECK(lampScratch?ESP_OK:ESP_ERR_NO_MEM);
+#ifndef SNOWFRAME_REFERENCE_STARS
+    nightSky::undo=static_cast<unsigned*>(heap_caps_calloc(nightSky::capacity,sizeof(unsigned),MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT));
+    nightSky::result=static_cast<Pixel*>(heap_caps_calloc(nightSky::capacity,sizeof(Pixel),MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT));
+    ESP_ERROR_CHECK(nightSky::undo&&nightSky::result?ESP_OK:ESP_ERR_NO_MEM);
+#endif
+#endif
 #if defined(__XTENSA__) && defined(ESP_PLATFORM)
     fastXY=verifyXY();
     ESP_LOGI("gongga","renderer XY self-test=%d",fastXY);
@@ -619,7 +655,7 @@ struct Plane {
         dy=rounding(cy*b);
         const int fx=dx*8-rounding(cx*(8*b));
         fy=dy*8-rounding(cy*(8*b));
-        if(!distant&&!isNamcha&&!isMeili)dy+=sceneDrop;
+        if(!distant&&!summitCover)dy+=sceneDrop;
         pairs.rows=pairStart.rows+(fx>0?pairCols:0);
         wx=fx<0?8+fx:fx;
         const int j=b*PlateWidth+Pad-dx;
@@ -658,9 +694,11 @@ struct Projection {
     }
 };
 static Projection currentView;
-static bool selectScene(bool far,bool east,const unsigned char* payload,bool meili=false){
+static bool selectScene(bool far,bool east,const unsigned char* payload,bool meili=false,int scene=0){
+    const bool everest=scene>=4 && scene<32;
+    const WorldMeta *spec=everest?&worlds[scene-4]:nullptr;
     if(!payload || (reinterpret_cast<__UINTPTR_TYPE__>(payload)&3))return false;
-    if(!far && !east && !meili && (payload[0]!='G'||payload[1]!='G'||payload[2]!='C'||
+    if(!far && !east && !meili && !everest && (payload[0]!='G'||payload[1]!='G'||payload[2]!='C'||
        payload[3]!='L'||payload[4]!='O'||payload[5]!='S'||payload[6]!='E'||payload[7]))return false;
     if(far && (payload[0]!='G'||payload[1]!='G'||payload[2]!='W'||payload[3]!='I'||
        payload[4]!='D'||payload[5]!='E'||payload[6]!='0'||payload[7]!='1'))return false;
@@ -668,7 +706,9 @@ static bool selectScene(bool far,bool east,const unsigned char* payload,bool mei
        payload[3]!='C'||payload[4]!='H'||payload[5]!='A'||payload[6]!='1'||payload[7]))return false;
     if(meili && (payload[0]!='M'||payload[1]!='E'||payload[2]!='I'||
        payload[3]!='L'||payload[4]!='I'||payload[5]!='3'||payload[6]!='0'||payload[7]))return false;
-    if(indices&&far==distant&&east==isNamcha&&meili==isMeili)return true;
+    if(everest && memcmp(payload,"EVEREST",8))return false;
+    if(indices&&far==distant&&east==isNamcha&&meili==isMeili&&everest==isEverest &&
+       (!everest||(scene==worldScene&&worldPack==payload)))return true;
     if(!indices)startImages();
     if(isNamcha&&!east){
         // Both workers have completed their last strip. Release auxiliary
@@ -697,17 +737,17 @@ static bool selectScene(bool far,bool east,const unsigned char* payload,bool mei
         summitCover=valleyClouds=nullptr;
         skyMap=payload+wide_sky;
         skyShade=payload+wide_skyDim;
-    }else if(meili){
+    }else if(meili||everest){
         valleyClouds=nullptr;
-        indices=reinterpret_cast<const Pixel*>(payload+meili_ink);
-        guides=reinterpret_cast<const unsigned*>(payload+meili_strips);
-        Texels=meiliTexels;
-        summitCover=payload+meili_coverage;
+        indices=reinterpret_cast<const Pixel*>(payload+(everest?everest_ink:meili_ink));
+        guides=reinterpret_cast<const unsigned*>(payload+(everest?everest_strips:meili_strips));
+        Texels=everest?spec->texels:meiliTexels;
+        summitCover=payload+(everest?everest_coverage:meili_coverage);
         haze=closeCache.middle;mist=closeCache.front;
         hazeIndex=midCloudIndex;mistIndex=nearCloudIndex;
-        sceneKeys=reinterpret_cast<const Pixel*>(payload+meili_keys);
-        sceneDaily=reinterpret_cast<const Pixel*>(payload+meili_daily);
-        swatches=meiliSwatches;
+        sceneKeys=reinterpret_cast<const Pixel*>(payload+(everest?spec->keys:meili_keys));
+        sceneDaily=reinterpret_cast<const Pixel*>(payload+(everest?spec->daily:meili_daily));
+        swatches=everest?everestSwatches:meiliSwatches;
         skyMap=closeCache.sky;skyShade=nullptr;
     }else{
         indices=east?reinterpret_cast<const Pixel*>(payload+namcha_ink):reinterpret_cast<const Pixel*>(payload+close_ink);
@@ -723,7 +763,7 @@ static bool selectScene(bool far,bool east,const unsigned char* payload,bool mei
         skyMap=closeCache.sky;skyShade=nullptr;
     }
     distant=far;
-    setSite(east,meili);
+    setSite(east,meili,scene,payload);
     if(east){
         flow::index(valleyClouds);roofAA::prepare();
 #ifdef ESP_PLATFORM
@@ -744,6 +784,10 @@ bool selectClose(const unsigned char* payload){return selectScene(false,false,pa
 bool selectWide(bool far,const unsigned char* payload){return selectScene(far,false,payload);}
 bool selectMeili(const unsigned char* payload){return selectScene(false,false,payload,true);}
 bool selectNamcha(const unsigned char* payload){return selectScene(false,true,payload);}
+bool selectWorld(int scene,const unsigned char* payload){
+    return scene>=4 && scene<32 && selectScene(false,false,payload,false,scene);
+}
+bool selectEverest(const unsigned char* payload){return selectWorld(4,payload);}
 void prepareView(View v,float wind){
     if(!indices)return;
     if(!currentView.current(v,wind))currentView.project(v,wind);
@@ -1089,7 +1133,7 @@ static bool drawColumns(Pixel *pixels,int firstX,int count,const Projection& sta
                 edgesY[i]=top;
                 // Keep only the nearest visible skyline per column. Compute
                 // coverage once at the final contour, never inside the massif.
-                if(isNamcha||isMeili)skyline[i]=static_cast<unsigned short>(colIndex+i);
+                skyline[i]=static_cast<unsigned short>(colIndex+i);
                 unsigned off=entry>>10;
 #ifndef ESP_PLATFORM
                 const unsigned j=colIndex+i;
@@ -1151,11 +1195,11 @@ static bool drawColumns(Pixel *pixels,int firstX,int count,const Projection& sta
                 for(int k=3;k>=0;k--){
                     int stop=cuts[k][i];
                     if(stop>start){
-                        cloudRuns(dst,count,haze,midCloudIndex,mx+x,my,start,stop,(isMeili?4:8)*(k+1));
+                        cloudRuns(dst,count,haze,midCloudIndex,mx+x,my,start,stop,(isMeili||isEverest?4:8)*(k+1));
                         start=stop;
                     }
                 }
-                cloudRuns(dst,count,mist,nearCloudIndex,nx+x,ny,begin<veilTop?veilTop:begin,rows,isMeili?14:32);
+                cloudRuns(dst,count,mist,nearCloudIndex,nx+x,ny,begin<veilTop?veilTop:begin,rows,isMeili||isEverest?14:32);
             };
             const bool clipped=left<0&&x<=300;
             if(fog&&distant&&clipped)cloudRuns<true>(dst,count,mist,mistIndex,nx+x,ny,outline.edge,rows);
@@ -1214,11 +1258,11 @@ static bool drawColumns(Pixel *pixels,int firstX,int count,const Projection& sta
             const int inner=well.sy+52;
             if(fog&&distant&&left>=0&&inner<edge)
                 cloudRuns<true>(dst,count,haze,hazeIndex,mx+x,my,inner,edge);
-            if((isNamcha||isMeili) && edge==outline.edge && edge>5 && edge<rows && edge<400){
+            if(edge==outline.edge && edge>5 && edge<rows && edge<400){
                 // The foreground row and the sky/well above it are already
                 // rendered. Integrate subpixel area from the offline ray grid.
                 unsigned j=skyline[i];
-                unsigned c=summitCover[j];
+                unsigned c=(summitCover?summitCover:(distant?gongga_wide_cover:gongga_close_cover))[j];
                 int frac=state.planes[j/PlateWidth].fy;
                 int amount=int(c)+4*frac;
                 Pixel* topPixel=dst+edge*count;

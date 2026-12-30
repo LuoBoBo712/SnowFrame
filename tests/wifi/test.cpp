@@ -36,6 +36,58 @@ static void reset(){
     saved={};
     readSaved();
 }
+// Execute the actual worker synchronously. A simulated RTOS wait is a point
+// where another task can close setup, finish HTTP or request a wake.
+struct Done {};
+static void standbyCycle(){
+    assert(online()&&on);
+    setStandby(true);assert(standbyReady()); // no radio worker to wait for
+    setStandby(false);assert(!standbyReady());
+    init(true);
+    startServices(0);
+    assert(servicesStarted&&owner);
+    static const unsigned before=stops,attempts=connects,writes=sets;
+    static int step=0;
+    phase=Phase::Idle;listener=10;expiry=10*second;
+    setStandby(true);setStandby(true);
+    assert(!standbyReady()&&notifications==1);
+    onWait=[](int ticks){
+        switch(step++){
+        case 0: // A live setup page defers shutdown.
+            assert(ticks==25&&on&&!paused&&!standbyReady()&&stops==before);
+            listener=-1;requestActive=true;break;
+        case 1: // Pause new work; leave the in-flight request alone.
+            assert(ticks==100&&paused&&on&&!standbyReady()&&stops==before);
+            requestActive=false;stopResult=-1;break;
+        case 2: // Do not acknowledge standby if the driver is still running.
+            assert(ticks==100&&on&&!standbyReady()&&stops==before+1&&!syncStops);
+            stopResult=ESP_OK;break;
+        case 3:
+            assert(ticks==portMAX_DELAY&&standbyReady()&&!on&&!online()&&paused);
+            assert(stops==before+2&&syncStops==1&&connects==attempts);
+            setStandby(false);setStandby(false);
+            assert(!standbyReady()&&notifications==2);break;
+        case 4:
+            assert(ticks==180&&on&&retry.waiting&&connects==attempts+1);
+            assert(!online()&&!syncStarts&&!strcmp(target,saved.entries[0].name));
+            join(saved.entries[0]);break;
+        case 5:
+            assert(ticks==180&&online()&&!paused&&syncStarts==1&&sets==writes);
+            setStandby(true);requestActive=true;break;
+        case 6: // Wake before HTTP has finished: no disconnect needed.
+            assert(ticks==100&&paused&&!standbyReady());
+            requestActive=false;setStandby(false);break;
+        case 7:
+            assert(ticks==180&&online()&&on&&!paused&&!standbyReady());
+            assert(stops==before+2&&connects==attempts+1&&syncStops==1&&sets==writes);
+            throw Done{};
+        default:assert(false);
+        }
+    };
+    try{worker(nullptr);assert(false);}catch(const Done&){}
+    onWait=nullptr;
+    puts("Standby: active setup, HTTP deferral, radio stop retry, parked wait, reconnect, SNTP and early wake OK.");
+}
 int main(){
     reset();autoConnect(0);
     assert(!saved.count&&!connects&&!on);
@@ -114,4 +166,5 @@ int main(){
     assert(!online());autoConnect(0);assert(retry.waiting);
     join(fake(0));autoConnect(1);assert(online());
     puts("Full-round backoff, late disconnect during commit and subsequent recovery OK.");
+    standbyCycle();
 }

@@ -1,3 +1,4 @@
+#include "standby.h"
 #include <algorithm>
 #include <atomic>
 #include <cmath>
@@ -7,6 +8,7 @@
 #include "board.h"
 #include "music.h"
 #include "gallery.h"
+#include "solar.h"
 #include "cloud_clock.h"
 #include "scenecard.h"
 #include "follow.h"
@@ -23,6 +25,14 @@
 #include "esp_random.h"
 #include "esp_log.h"
 #include "nvs_flash.h"
+esp_err_t IRAM_ATTR standby::slept(int64_t us,void*){
+    // IDF also invokes this on short/rejected attempts. Ignore sub-ms periods.
+    if(us>=1000){
+        sleptMs.fetch_add((unsigned(us)+500)/1000,std::memory_order_relaxed);
+        periods.fetch_add(1,std::memory_order_relaxed);
+    }
+    return ESP_OK;
+}
 namespace snow { void reportCosts(unsigned); }
 namespace {
 constexpr char tag[]="gongga";
@@ -45,6 +55,7 @@ struct Frame {
     slide::State sheet{};
     Pixel* snapshot=nullptr;
     bool refreshStrips=false;
+    int solarDay=0;
 };
 Frame frame{};
 TaskHandle_t helper=nullptr, sender=nullptr;
@@ -100,7 +111,7 @@ void compose(int i,Pixel* dst){
         const bool footer=frame.opacity==255 || (frame.opacity==0 && frame.snapshot &&
             frame.sheet.page==prefs::Page::Music && frame.sheet.shown>=Height-weatherFooter);
         ESP_ERROR_CHECK(renderColumns(p,x,board::columns,frame.pose,frame.wind,true,
-            frame.light,frame.panel.day,nullptr,footer,frame.measureMotion)?ESP_OK:ESP_ERR_INVALID_ARG);
+            frame.light,frame.solarDay,nullptr,footer,frame.measureMotion)?ESP_OK:ESP_ERR_INVALID_ARG);
         if(profiling){
             auto mark=esp_timer_get_time();
             stats.strips[i&1]+=mark-t;
@@ -191,7 +202,7 @@ void transfer(void*){
 }
 void showFrame(int64_t begun,bool overlap){
     if(!frame.menu || frame.sheet.active()){
-        prepareLight(frame.panel.day,frame.light);
+        prepareLight(frame.solarDay,frame.light);
         prepareView(frame.pose,frame.wind);
         if(frame.opacity)preparePanel(frame.panel);
     }
@@ -232,7 +243,7 @@ void allocate(){
         slot.full=xSemaphoreCreateBinaryStatic(&slot.b);
         xSemaphoreGive(slot.empty);
     }
-    ESP_LOGI(tag,"SnowFrame Meili 0.53-public PSRAM=%u KiB DMA=%u internal=%u",
+    ESP_LOGI(tag,"SnowFrame Meili 0.58-public PSRAM=%u KiB DMA=%u internal=%u",
         unsigned(esp_psram_get_size()/1024),ring[slots-1].data?unsigned(transferSlots):2u,unsigned(heap_caps_get_free_size(MALLOC_CAP_INTERNAL)));
 }
 // Local USB console: no network control, no credential input or readback.
@@ -259,6 +270,7 @@ void usb(void*){
             if(used==4&&!memcmp(line,"GGSK",4))music::requestSeekCheck();
             if(used==4&&!memcmp(line,"GGSL",4))previewSlides.store(true);
             if(used==3&&!memcmp(line,"GGV",3)){
+                standby::report();
                 // Check the published list without exposing file names or starting audio.
                 auto player=music::status();
                 music::Entry current{};
@@ -267,14 +279,24 @@ void usb(void*){
                 ESP_LOGI(tag,"TF playlist tracks=%d row_ok=%d mode=%d playing=%d",
                          player.count,int(matched),int(player.mode),int(player.state==music::State::Playing));
                 auto s=gallery::status();
-                ESP_LOGI(tag,"gallery status demo=%d far=%d card=%u meili=%d meiliCard=%u namcha=%d namchaCard=%u closeCard=%u",s.demo,s.far,unsigned(s.card),s.meili,unsigned(s.meiliCard),s.namcha,unsigned(s.namchaCard),unsigned(s.closeCard));
+                int ready=0, checking=0;
+                for(int j=0;j<32;++j){
+                    const auto state=gallery::availability(j);
+                    ready+=state==gallery::Card::Ready;
+                    checking+=state==gallery::Card::Checking;
+                }
+                ESP_LOGI(tag,"gallery status demo=%d far=%d card=%u meili=%d meiliCard=%u namcha=%d namchaCard=%u closeCard=%u everest=%d everestCard=%u scene=%d ready=%d checking=%d",
+                    s.demo,s.far,unsigned(s.card),s.meili,unsigned(s.meiliCard),s.namcha,unsigned(s.namchaCard),
+                    unsigned(s.closeCard),s.everest,unsigned(s.everestCard),s.scene,ready,checking);
             }
             if(used==4 && (line[3]=='0'||line[3]=='1')){
                 if(!memcmp(line,"GGX",3))gallery::setDemo(line[3]=='1');
                 if(!memcmp(line,"GGF",3))gallery::select(line[3]=='1');
             }
             if(used==4&&!memcmp(line,"GGF2",4))gallery::selectMeili();
-            if(used==4&&!memcmp(line,"GGF3",4))gallery::selectNamcha();
+            if(used==4&&!memcmp(line,"GGF4",4))gallery::selectEverest();
+            if(used==5&&!memcmp(line,"GGF",3)&&line[3]>='0'&&line[3]<='3'&&line[4]>='0'&&line[4]<='9')
+                gallery::selectScene(10*(line[3]-'0')+(line[4]-'0'));
             if(used==3&&!memcmp(line,"GGS",3))sleepCheck.store(true);
             if(used>4&&!memcmp(line,"GGW ",4)){
                 bool ok=cacheHangzhou(line+4,used-4);
@@ -313,7 +335,9 @@ void usb(void*){
             }
             used=0;
         }
-        vTaskDelay(pdMS_TO_TICKS(25));
+        // Bound polling on the host. Off the cable no USB command can arrive.
+        const int wait=standby::dark.load()?(usb_serial_jtag_is_connected()?100:1000):25;
+        vTaskDelay(pdMS_TO_TICKS(wait));
     }
 }
 // Reproducible IMU stops for the physical display. Use a private filter so
@@ -512,12 +536,13 @@ struct MenuLayer {
     }
 };
 void renderer(void*){
+    standby::owner.store(xTaskGetCurrentTaskHandle());
     launch=xSemaphoreCreateBinaryStatic(&launchStorage);
     drained=xSemaphoreCreateBinaryStatic(&drainStorage);
     painted=xSemaphoreCreateBinaryStatic(&paintStorage);
     ESP_LOGI(tag,"renderer before workers free=%u largest=%u",unsigned(heap_caps_get_free_size(MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT)),unsigned(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT)));
     if(ring[slots-1].data){
-        if(xTaskCreatePinnedToCore(oddStrips,"odd-strips",6144,nullptr,4,&helper,0)==pdPASS&&
+        if(xTaskCreatePinnedToCore(oddStrips,"odd-strips",5632,nullptr,4,&helper,0)==pdPASS&&
            xTaskCreatePinnedToCore(transfer,"panel-dma",4096,nullptr,7,&sender,1)==pdPASS){
             ESP_LOGI(tag,"two producers, DMA in order");
         }else{
@@ -576,6 +601,8 @@ void renderer(void*){
         if(blank!=screenOff){
             waitLast();
             board::presented(-1);
+            if(blank)standby::enter();
+            else standby::resume();
             board::displaySleep(blank);
             if(blank)layer.sleep();
             screenOff=blank;
@@ -583,7 +610,7 @@ void renderer(void*){
             pose={};level=prevDay=alpha=-1;due=0;
             t=esp_timer_get_time();
         }
-        if(blank){vTaskDelay(pdMS_TO_TICKS(50));continue;}
+        if(blank){standby::park();continue;}
         auto now=deviceClock();
         auto status=services();
         if(!now.synchronized)status.sync=Sync::Waiting;
@@ -640,7 +667,9 @@ void renderer(void*){
         }
         maxPoseX=std::max(maxPoseX,int(fabsf(pose.x)*1000));
         maxPoseY=std::max(maxPoseY,int(fabsf(pose.y)*1000));
-        const int light=gallery::lightTime(now.day,now.second,t);
+        int solarDay=now.day,solarSec=now.second;
+        snow::siteTime(solarDay,solarSec);
+        const int light=gallery::lightTime(solarDay,solarSec,t);
         View camera=pose;
         const float wind=scene.namcha?clouds.seconds(t):sinf(float(t%64000000LL)*(.00000009817477f));
         int fg=0,bg=cloudShift(pose,wind,fg);
@@ -661,19 +690,19 @@ void renderer(void*){
             !frame.sheet.active() || layer.sheet.shown!=frame.sheet.shown ||
             layer.sheet.page!=frame.sheet.page || changed || prevLight!=light || mid!=bg || nearby!=fg);
         bool draw=advancing||sceneChanged||turning||revision!=prefs::revision()||menu!=frame.menu||level!=target||(!menu&&(
-            prevDay!=now.day||prevLight!=light||changed||in.opacity!=alpha||mid!=bg||nearby!=fg||
+            prevDay!=solarDay||prevLight!=light||changed||in.opacity!=alpha||mid!=bg||nearby!=fg||
             (in.opacity&&(shown!=now.second/60||weatherChange))));
         if(draw){
             const bool opened=!menu && in.opacity && !frame.opacity;
             weatherRevision=status.revision;
             const bool refreshStrips=layer.capture();
             frame={camera,wind,light,in.opacity,{now.day,now.second,status.sync,status.weather,in.battery,in.external},menu,in.q,moving,
-                   layer.sheet,layer.pixels,refreshStrips};
+                   layer.sheet,layer.pixels,refreshStrips,solarDay};
             revision=prefs::revision();
             if(!test.begin&&!menu)board::rendering(pose);
             if(demo && !menu){
                 auto begun=esp_timer_get_time();
-                prepareLight(frame.panel.day,frame.light);
+                prepareLight(frame.solarDay,frame.light);
                 unsigned dur=unsigned(esp_timer_get_time()-begun);
                 lightTotal+=dur;lightMax=std::max(lightMax,dur);
             }
@@ -685,8 +714,8 @@ void renderer(void*){
             showFrame(t,continuous);
             layer.presented(drag);
             if(!probing)board::presented(frame.q);
-            if(sceneChanged && !menu)ESP_LOGI(tag,"gallery sent far=%d meili=%d namcha=%d demo=%d scene_sec=%d clock_sec=%d",
-                scene.far,scene.meili,scene.namcha,scene.demo,light,now.second);
+            if(sceneChanged && !menu)ESP_LOGI(tag,"gallery sent far=%d meili=%d namcha=%d demo=%d scene_sec=%d clock_sec=%d everest=%d scene=%d",
+                scene.far,scene.meili,scene.namcha,scene.demo,light,now.second,scene.everest,scene.scene);
             if(opened&&!test.begin)ESP_LOGI(tag,"panel sent clock_valid=%d sync=%d weather=%d battery=%d external=%d provider=%s",
                 now.synchronized,int(status.sync),int(status.weather.feed),in.battery,in.external,status.weather.meteo?"Open-Meteo":"Windy");
             if(!test.begin && !frame.menu && alpha>=0 && in.opacity!=alpha){
@@ -700,7 +729,7 @@ void renderer(void*){
             }else if(frame.menu||test.begin||alpha<0)fadeDirection=fadeSteps=0;
             if(turning)ESP_LOGI(tag,"rotation sent cw=%d slots=%d probe=%d",90*frame.q,activeSlots(),int(probing));
             if(level!=target){board::brightness(target);level=target;}
-            prevDay=now.day;prevLight=light;mid=bg;nearby=fg;alpha=in.opacity;shown=now.second/60;
+            prevDay=solarDay;prevLight=light;mid=bg;nearby=fg;alpha=in.opacity;shown=now.second/60;
             frames++;if(changed)hits++;
             auto end=esp_timer_get_time();
             if(demo && !menu){
@@ -752,6 +781,7 @@ void renderer(void*){
 }
 extern "C" void app_main(){
     allocate();
+    standby::init();
     ESP_LOGI(tag,"PIE swap self-test=%d",board::rotation::initSwap());
     auto nvs=nvs_flash_init();
     if(nvs!=ESP_OK)ESP_LOGW(tag,"NVS unavailable, kept existing data: %s",esp_err_to_name(nvs));
@@ -759,9 +789,12 @@ extern "C" void app_main(){
     prefs::init(nvs==ESP_OK);
     board::startDevices();
     board::initDisplay();
+    // Do not float RESET, chip select, PA shutdown or SD DAT3 during a nap.
+    for(const auto pin : {board::touchReset,board::lcdReset,board::cs,GPIO_NUM_46,GPIO_NUM_41})
+        gpio_sleep_sel_dis(pin);
     provision::init(nvs==ESP_OK);
     music::init();
-    if(xTaskCreatePinnedToCore(usb,"usb-clock",6144,nullptr,2,nullptr,0)!=pdPASS)
+    if(xTaskCreatePinnedToCore(usb,"usb-clock",5632,nullptr,2,nullptr,0)!=pdPASS)
         ESP_LOGW(tag,"USB diagnostics unavailable");
-    ESP_ERROR_CHECK(xTaskCreatePinnedToCore(renderer,"mountain",11264,nullptr,4,nullptr,1)==pdPASS?ESP_OK:ESP_ERR_NO_MEM);
+    ESP_ERROR_CHECK(xTaskCreatePinnedToCore(renderer,"mountain",10240,nullptr,4,nullptr,1)==pdPASS?ESP_OK:ESP_ERR_NO_MEM);
 }

@@ -24,6 +24,9 @@ void release(){}
 bool finished(){return true;}
 unsigned freePSRAM(){return 0;}
 
+gallery::Card worldStatus(int){return Card::Missing;}
+gallery::Card everestStatus(){return Card::Missing;}
+const unsigned char* everestData(){return nullptr;}
 gallery::Card closeStatus(){return closeCard;}
 const unsigned char* closeData(){
     assert(closeCard==Card::Ready);
@@ -38,6 +41,7 @@ const unsigned char* meiliData(){assert(meiliCard==gallery::Card::Ready);return 
 const unsigned char* data(){assert(card==gallery::Card::Ready);return packed;}
 }
 namespace snow {
+bool selectWorld(int,const unsigned char*){std::abort();}
 bool selectNamcha(const unsigned char* data){assert(data==namchaPack);applied=3;++draws;setSite(true);return true;}
 bool selectWide(bool wide,const unsigned char* data){
     assert(wide && data==packed);

@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import shutil
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -92,6 +93,17 @@ class TestEngine(unittest.TestCase):
         with self.assertRaises(ValueError): self.apply()
         self.assertFalse(self.s.changes)
 
+    def test_other_world_manifest_rejected_before_writing(self):
+        source = Path(__file__).resolve().parents[1]/"dist/payload"
+        for name in e.FILES.values():
+            shutil.copyfile(source/name, self.folder/name)
+        manifest = json.loads((source/"sha256.json").read_text("utf8"))
+        manifest["W31.BIN"] = hashlib.sha256(b"other landscape").hexdigest()
+        (self.folder/"sha256.json").write_text(json.dumps(manifest), "utf8")
+        with self.assertRaisesRegex(ValueError, "W31.BIN"):
+            e.images(self.folder)
+        self.assertFalse(self.s.changes)
+
     def test_corrupt_backup(self):
         self.s.flash_md5sum = lambda a,n: "broken"
         with self.assertRaises(ValueError): self.apply()
@@ -119,35 +131,54 @@ class TestSceneExport(unittest.TestCase):
         self.folder = Path(tmp.name)
         self.destination = self.folder / "export"
         self.destination.mkdir()
-        self.source = Path(__file__).resolve().parents[1]
+        self.source = Path(__file__).resolve().parents[1]/"scenes"
         self.packs = {name:(self.source/name).read_bytes() for name in e.SCENES}
         self.manifest = self.folder/"sha256.json"
         self.manifest.write_text(json.dumps({k:hashlib.sha256(v).hexdigest()
                                              for k, v in self.packs.items()}), "utf8")
 
-    def export(self):
+    def export(self, progress=None):
         with patch.object(e.serial, "Serial", side_effect=AssertionError("unexpected serial access")):
-            return e.export_scenes(self.folder, self.source, self.destination)
+            return e.export_scenes(self.folder, self.source, self.destination, progress)
 
     def test_export_repeat(self):
-        self.assertEqual(self.export(), 2)
+        self.assertEqual(set(e.SCENES), {"GRCLOSE.BIN", "GRWIDE.BIN"} |
+                         {f"W{i:02}.BIN" for i in range(4, 32)})
+        progress = []
+        self.assertEqual(self.export(progress.append), 30)
+        self.assertEqual(len(progress), 30)
+        self.assertEqual(progress, sorted(progress))
+        self.assertEqual(progress[-1], 100)
         self.assertEqual({f.name:f.read_bytes() for f in self.destination.iterdir()}, self.packs)
         with patch.object(e.tempfile, "NamedTemporaryFile", side_effect=AssertionError("rewriting")):
             self.assertEqual(self.export(), 0)
 
     def test_single_missing_pack(self):
-        wide = self.destination/"GGWIDE.BIN"
-        wide.write_bytes(self.packs[wide.name])
+        for name, data in self.packs.items():
+            if name != "W31.BIN":
+                (self.destination/name).write_bytes(data)
         self.assertEqual(self.export(), 1)
         self.assertEqual({f.name:f.read_bytes() for f in self.destination.iterdir()}, self.packs)
 
     def test_conflict_prevents_writes(self):
-        wide = self.destination/"GGWIDE.BIN"
-        wide.write_bytes(b"keep")
-        with self.assertRaisesRegex(ValueError, "GGWIDE.BIN"):
+        last = self.destination/"W31.BIN"
+        last.write_bytes(b"keep")
+        with self.assertRaisesRegex(ValueError, "W31.BIN"):
             self.export()
-        self.assertEqual(list(self.destination.iterdir()), [wide])
-        self.assertEqual(wide.read_bytes(), b"keep")
+        self.assertEqual(list(self.destination.iterdir()), [last])
+        self.assertEqual(last.read_bytes(), b"keep")
+
+    def test_insufficient_space_prevents_writes(self):
+        with patch.object(e.shutil, "disk_usage", return_value=e.SimpleNamespace(free=1000000)), \
+             self.assertRaisesRegex(ValueError, "空间不足"):
+            self.export()
+        self.assertFalse(list(self.destination.iterdir()))
+
+    def test_preexisting_legacy_files_untouched(self):
+        original = self.destination/"GGWIDE.BIN"
+        original.write_bytes(b"legacy")
+        self.assertEqual(self.export(), 30)
+        self.assertEqual(original.read_bytes(), b"legacy")
 
     def test_bad_manifest_prevents_writes(self):
         self.manifest.write_text(json.dumps({k:"0"*64 for k in self.packs}))
@@ -169,20 +200,22 @@ class TestSceneExport(unittest.TestCase):
         with patch.object(e.os, name, side_effect=create_first), self.assertRaises(FileExistsError):
             self.export()
         self.assertEqual({f.name:f.read_bytes() for f in self.destination.iterdir()},
-                         {"GGCLOSE.BIN": b"keep"})
+                         {"GRCLOSE.BIN": b"keep"})
 
 
 class TestBoardStatus(unittest.TestCase):
-    def receipt(self, wide, meili, close):
+    def receipt(self, wide, meili, close, everest=1, ready=31):
         status = (f"gallery status demo=0 far=0 card={wide} meili=1 meiliCard={meili} "
-                  f"namcha=0 namchaCard=2 closeCard={close}\n").encode("ascii")
+                  f"namcha=0 namchaCard=2 closeCard={close} everest=0 everestCard={everest} "
+                  f"scene=2 ready={ready} checking=0\n").encode("ascii")
         device = ("MOCK", "test")
         with patch.object(e, "identity", return_value=device), patch.object(e.time, "sleep"), \
              patch.object(e.serial, "Serial") as serial:
             port = serial.return_value
             port.readline.side_effect = [
                 b"unrelated\n",
-                b"gallery status demo=0 far=0 card=0 meili=1 meiliCard=1 namcha=0 namchaCard=0 closeCard=0\n",
+                b"gallery status demo=0 far=0 card=1 meili=1 meiliCard=1 namcha=0 namchaCard=2 "
+                b"closeCard=1 everest=0 everestCard=1 scene=2 ready=6 checking=25\n",
                 status]
             result = e.confirm(device)
             self.assertTrue(port.write.call_count)
@@ -191,13 +224,16 @@ class TestBoardStatus(unittest.TestCase):
             return result
 
     def test_no_card(self):
-        self.assertIn("导出 TF 场景", self.receipt(2, 1, 2))
+        self.assertIn("导出 TF 场景", self.receipt(2, 1, 2, 2, 1))
 
     def test_missing_close(self):
-        self.assertIn("导出 TF 场景", self.receipt(1, 1, 2))
+        self.assertIn("29 个 TF 场景", self.receipt(1, 1, 2, 1, 30))
 
     def test_available(self):
-        self.assertIn("检测到两个贡嘎", self.receipt(1, 1, 1))
+        self.assertIn("检测到全部 30 个 TF 场景", self.receipt(1, 1, 1))
+
+    def test_unknown_count(self):
+        self.assertIn("核对固件", self.receipt(1, 1, 1, 1, 32))
 
     def test_bad_card(self):
         self.assertIn("状态异常", self.receipt(3, 1, 1))

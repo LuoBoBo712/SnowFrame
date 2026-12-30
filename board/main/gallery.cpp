@@ -14,16 +14,21 @@ std::atomic<int> selection{-1}, selected{-1};
 int preferred=Meili, pending=-1;
 bool superseded=false;
 long long startUs=0, switchStart=0;
+}
 Card availability(int scene){
+    if(scene>=Everest)return scenecard::worldStatus(scene);
     switch(scene){
     case Close:return scenecard::closeStatus();
     case Wide:return scenecard::status();
     case Namcha:return scenecard::namchaStatus();
-    default:return scenecard::meiliStatus();
+    case Meili:return scenecard::meiliStatus();
+    default:return Card::Missing;
     }
 }
+namespace {
 bool apply(int scene,const unsigned char* bytes){
     if(!bytes)return false;
+    if(scene>=Everest)return snow::selectWorld(scene,bytes);
     switch(scene){
     case Close:return snow::selectClose(bytes);
     case Wide:return snow::selectWide(true,bytes);
@@ -53,10 +58,17 @@ void selectMeili(){
 void selectNamcha(){
     if(scenecard::namchaStatus()==Card::Ready)selection.store(Namcha);
 }
+void selectScene(int index){
+    if(index>=0 && index<=31 && availability(index)==Card::Ready)selection.store(index);
+}
+void selectEverest(){
+    if(scenecard::everestStatus()==Card::Ready)selection.store(Everest);
+}
 Status status(){
     const int scene=selected.load();
     return {running.load(),scene==Wide,scenecard::status(),scene==Meili||scene<0,
-            scenecard::meiliStatus(),scene==Namcha,scenecard::namchaStatus(),scenecard::closeStatus()};
+            scenecard::meiliStatus(),scene==Namcha,scenecard::namchaStatus(),scenecard::closeStatus(),
+            scene>=Everest,scenecard::everestStatus(),scene<0?int(Meili):scene};
 }
 bool loading(){return pending>=0;}
 void probe(){
@@ -67,10 +79,10 @@ void probe(){
 }
 static bool publish(int scene){
     selected.store(scene);
-    ESP_LOGI("gongga","gallery active=%s source=%s switch_ms=%u freePSRAM=%u KiB",
-        scene==Namcha?"namcha":scene==Meili?"meili":scene==Wide?"wide":"close",
+    ESP_LOGI("gongga","gallery active=%s source=%s switch_ms=%u freePSRAM=%u KiB scene=%d",
+        scene>=Everest?"everest":scene==Namcha?"namcha":scene==Meili?"meili":scene==Wide?"wide":"close",
         scene==Meili?"internal":"TF",unsigned((esp_timer_get_time()-switchStart)/1000),
-        scenecard::freePSRAM());
+        scenecard::freePSRAM(),scene);
     return true;
 }
 bool service(long long nowUs){
@@ -94,7 +106,7 @@ bool service(long long nowUs){
         const int scene=pending;
         pending=-1;
         if(!superseded && availability(scene)==Card::Ready){
-            const auto* bytes=scene==Namcha?scenecard::namchaData():
+            const auto* bytes=scene>=Everest?scenecard::everestData():scene==Namcha?scenecard::namchaData():
                               scene==Wide?scenecard::data():scenecard::closeData();
             if(apply(scene,bytes))return publish(scene);
             // Bad renderer header, busy audio or insufficient PSRAM. Do

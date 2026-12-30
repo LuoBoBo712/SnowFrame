@@ -1,3 +1,4 @@
+#include "standby.h"
 #include "music.h"
 #include "play_order.h"
 #include "esp_random.h"
@@ -585,6 +586,7 @@ void worker(void*){
     decoder=static_cast<Decoder*>(heap_caps_aligned_calloc(16,1,sizeof(Decoder),MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT));
     if(!decoder||!tracks){scenecard::scanned(false);change(State::Error);vTaskDelete(nullptr);return;}
     vTaskDelay(pdMS_TO_TICKS(550));
+    standby::mediaBusy(true);
     scan();
     for(;;){
         if(terminate.exchange(false))halt();
@@ -596,7 +598,11 @@ void worker(void*){
             publish();
         }
         Event event{};
-        if(xQueueReceive(q,&event,output?0:pdMS_TO_TICKS(45))==pdTRUE){
+        if(!output)standby::mediaBusy(false);
+        const TickType_t wait=output?0:pdMS_TO_TICKS(standby::dark.load()?420:45);
+        const bool arrived=xQueueReceive(q,&event,wait)==pdTRUE;
+        standby::mediaBusy(true);
+        if(arrived){
             handle(event);continue;
         }
         if(seekCheck.exchange(false) && !terminate.load())checkFlac();

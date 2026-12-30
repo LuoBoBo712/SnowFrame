@@ -1,3 +1,4 @@
+#include "standby.h"
 #include "board.h"
 #include "power.h"
 #include "music.h"
@@ -25,8 +26,33 @@ snow::View displayPose{};
 std::atomic<int> onScreen{0};
 std::atomic<int> preview{0};
 std::atomic<bool> testToggle{false};
-volatile bool pending=false;
-void IRAM_ATTR onTouch(void*){pending=true;}
+std::atomic<bool> pending{false}, levelWake{false}, masked{false};
+std::atomic<TaskHandle_t> motionOwner{nullptr};
+void IRAM_ATTR onTouch(void*){
+    pending.store(true);
+    if(!levelWake.load())return;
+    // A level interrupt must be masked until the CST9220 report is acknowledged.
+    gpio_intr_disable(touchIrq);
+    masked.store(true);
+    BaseType_t wake=pdFALSE;
+    if(auto t=motionOwner.load())vTaskNotifyGiveFromISR(t,&wake);
+    if(wake)portYIELD_FROM_ISR();
+}
+void touchWake(bool enable){
+    if(!tp)return;
+    gpio_intr_disable(touchIrq);
+    levelWake.store(false);
+    masked.store(false);
+    if(enable && esp_sleep_enable_gpio_wakeup()==ESP_OK &&
+       gpio_wakeup_enable(touchIrq,GPIO_INTR_LOW_LEVEL)==ESP_OK){
+        levelWake.store(true);
+    }else{
+        gpio_wakeup_disable(touchIrq);
+        gpio_set_intr_type(touchIrq,GPIO_INTR_NEGEDGE);
+    }
+    gpio_intr_enable(touchIrq);
+    if(!gpio_get_level(touchIrq))pending.store(true);
+}
 bool attach(uint8_t address,i2c_master_dev_handle_t& device){
     if(i2c_master_probe(bus,address,30)!=ESP_OK)return false;
     i2c_device_config_t cfg{};
@@ -157,6 +183,7 @@ bool saveUtc(){
     return i2c_master_transmit(rtc,v,sizeof v,20)==ESP_OK;
 }
 void sampleTask(void*){
+    motionOwner.store(xTaskGetCurrentTaskHandle());
     snow::Motion motion;snow::Touch touch;RestFit fit;
     snow::Sample raw{};
     int64_t prev=0,saveAfter=0,warm=esp_timer_get_time()+250000,logAfter=warm+1200000;
@@ -179,7 +206,7 @@ void sampleTask(void*){
         KeyAction action=KeyAction::None;
         if(pmu && us>=keyAfter){
             action=pollKey(ms);
-            keyAfter=us+50000;
+            keyAfter=us+(wasAsleep?25000:50000);
             if(action!=KeyAction::None || key.armed)testWake=0;
             if(action==KeyAction::Held){
                 ESP_LOGI(tag,"PWRON long press, waiting for release");
@@ -251,6 +278,10 @@ void sampleTask(void*){
                 multiple=(b[5]&127)>1;
             }
         }
+        if(wasAsleep && masked.load() && gpio_get_level(touchIrq)){
+            masked.store(false);
+            gpio_intr_enable(touchIrq);
+        }
         const bool finger=valid&&(active||multiple);
         float gx=raw.gx-fit.mean.gx,gy=raw.gy-fit.mean.gy,gz=raw.gz-fit.mean.gz;
         const bool moving=interval>0 && state.ready && fit.phase==RestFit::Phase::Follow
@@ -284,6 +315,7 @@ void sampleTask(void*){
                 prefs::cancelTouch();
                 touch=snow::Touch{};state.pose={};prev=0;
                 gravity.cancel();gravity.valid=false;
+                touchWake(policy.asleep);
                 if(policy.asleep){
                     releaseNeeded=oldContact;checkRelease=us+40000;acceptTouch=us+220000;
                     if(imu)writeReg(imu,8,0);
@@ -341,6 +373,7 @@ void sampleTask(void*){
         state.returning=fit.phase==RestFit::Phase::Returning;
         state.opacity=touch.alpha(ms);
         portENTER_CRITICAL(&lock);latest=state;portEXIT_CRITICAL(&lock);
+        if(wasAsleep!=policy.asleep)standby::notify();
         if(rtc&&us>=saveAfter){
             auto s=snow::services();
             if(s.sync==snow::Sync::Online && xSemaphoreTake(rtcGate,0)==pdTRUE){
@@ -350,7 +383,18 @@ void sampleTask(void*){
                 ESP_LOGI(tag,"RTC write %s",ok?"ok":"failed");
             }else saveAfter=us+2000000;
         }
-        vTaskDelayUntil(&tick,pdMS_TO_TICKS(policy.asleep?40:10));
+        if(policy.asleep){
+            // PWRON is latched at the PMIC, not a spare ESP GPIO. Timer
+            // fallback keeps it responsive and checks the gauge every second.
+            unsigned wait=key.armed || releaseNeeded || masked.load() || !levelWake.load()?40:150;
+            const auto remaining=pollAfter-esp_timer_get_time();
+            if(pmu && remaining<int64_t(wait)*1000)wait=remaining<=1000?1:unsigned(remaining/1000);
+            ulTaskNotifyTake(pdTRUE,pdMS_TO_TICKS(wait));
+            tick=xTaskGetTickCount();
+        }else{
+            if(wasAsleep)tick=xTaskGetTickCount();
+            vTaskDelayUntil(&tick,pdMS_TO_TICKS(10));
+        }
     }
 }
 }

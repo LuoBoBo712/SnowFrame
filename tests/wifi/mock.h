@@ -3,6 +3,7 @@
 #include <cstdio>
 #include <cstring>
 #include <cstdint>
+#include <cstdlib>
 #include "station_memory.h"
 
 // Fakes are process-local. No socket can be created and no NVS file exists.
@@ -14,6 +15,10 @@ Profile old{},older{};
 bool legacy=false,separate=false,denyWrite=false,denyCommit=false,dropAtCommit=false;
 size_t length=0;
 unsigned sets=0,commits=0,connects=0;
+unsigned stops=0,syncStops=0,syncStarts=0,notifications=0;
+int stopResult=0;
+bool paused=false,requestActive=false;
+void (*onWait)(int)=nullptr;
 int result=0;
 bool linked=false;
 bool address=false;
@@ -21,6 +26,13 @@ char target[33]{},joined[33]{};
 void drop();
 }
 using nvs_handle_t=int;
+using esp_err_t=int;
+enum {ESP_ERR_WIFI_NOT_STARTED=-2,MALLOC_CAP_SPIRAM=1,MALLOC_CAP_8BIT=2};
+void* heap_caps_calloc(size_t n,size_t bytes,int caps){
+    assert(caps==(MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT));
+    return std::calloc(n,bytes);
+}
+void heap_caps_free(void* p){std::free(p);}
 enum {ESP_OK=0,ESP_ERR_NVS_NOT_FOUND=-1,NVS_READWRITE=1,NVS_READONLY=2};
 int nvs_open(const char*,int,nvs_handle_t*){return ESP_OK;}
 void nvs_close(int){}
@@ -93,7 +105,11 @@ int esp_wifi_set_config(int mode,wifi_config_t* cfg){
 }
 int esp_wifi_start(){return 0;}
 void esp_wifi_set_ps(int){}
-void esp_wifi_stop(){}
+int esp_wifi_stop(){
+    ++sim::stops;
+    if(!sim::stopResult)sim::linked=sim::address=false;
+    return sim::stopResult;
+}
 int esp_wifi_set_mode(int){return 0;}
 int esp_wifi_connect(){++sim::connects;return sim::result;}
 int esp_wifi_disconnect(){sim::linked=false;sim::address=false;return 0;}
@@ -105,7 +121,8 @@ bool esp_netif_is_netif_up(esp_netif_t*){return false;}
 int esp_netif_get_ip_info(esp_netif_t*,esp_netif_ip_info_t* ip){
     ip->ip.addr=sim::address?1:0;return 0;
 }
-int esp_netif_sntp_start(){return 0;}
+int esp_netif_sntp_start(){++sim::syncStarts;return 0;}
+void esp_sntp_stop(){++sim::syncStops;}
 uint32_t esp_random(){return 1;}
 int64_t esp_timer_get_time(){return 1;}
 
@@ -128,16 +145,26 @@ unsigned htons(unsigned v){return v;}
 unsigned ntohl(unsigned v){return v;}
 
 using portMUX_TYPE=int;
-enum {portMUX_INITIALIZER_UNLOCKED=0,pdPASS=1};
+enum {portMUX_INITIALIZER_UNLOCKED=0,pdPASS=1,pdTRUE=1,portMAX_DELAY=-1};
+using TaskHandle_t=void*;
 void portENTER_CRITICAL(int*){}
 void portEXIT_CRITICAL(int*){}
 int pdMS_TO_TICKS(int x){return x;}
 void vTaskDelay(int){}
-int xTaskCreatePinnedToCore(void(*)(void*),const char*,int,void*,int,void*,int){return 0;}
+int xTaskCreatePinnedToCore(void(*)(void*),const char*,int,void*,int,TaskHandle_t* out,int){
+    *out=&simStation;
+    return pdPASS;
+}
+void xTaskNotifyGive(TaskHandle_t owner){assert(owner==&simStation);++sim::notifications;}
+void ulTaskNotifyTake(int clear,int ticks){
+    assert(clear==pdTRUE&&sim::onWait);
+    sim::onWait(ticks);
+}
 namespace snow {
 enum class Sync {Online};
 struct State{Sync sync;};
-void stationReady(bool){}
+bool pauseServices(){sim::paused=true;return !sim::requestActive;}
+void stationReady(bool){sim::paused=false;}
 int startServices(const char*,bool){return 0;}
 State services(){return {};}
 }

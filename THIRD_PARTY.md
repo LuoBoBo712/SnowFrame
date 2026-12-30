@@ -4,16 +4,17 @@
 
 ## 可分发的场景
 
-公开版包含卡瓦格博东壁、贡嘎近景和贡嘎远景。南迦巴瓦的可选加载接口和通用渲染代码保留。索松村实拍衍生的场景包、纹理和预览图不在此次发布范围内，额外入口使用程序绘制的示意图。许可仅适用于实际随项目提供的内容。打包自有素材时请独立核对其分发许可。
+本版提供卡瓦格博东壁、贡嘎近远景和 [28 个世界雪峰机位](scenes/worlds.json)，共 31 景。保留通用渲染代码，编号 3 不参与菜单、外卡读取和打包。索松村实拍及其衍生场景、缩略图与设备镜像未随本版分发。
 
 ## 山与天空
 
 - 可选场景的地平线参数也使用了 90 米高程数据。produced using Copernicus WorldDEM-90 © DLR e.V. 2010-2014 and © Airbus Defence and Space GmbH 2014-2018 provided under COPERNICUS by the European Union and ESA. All rights reserved.
 
 - 贡嘎山脊手动参考 Kogo 的 [Minya Konka West Summit Range](https://commons.wikimedia.org/wiki/File:Minya_Konka_West_Summit_Range.JPG)（2010-10-16）。从照片采样、校正并用于地形投影的轮廓及校正曲线沿用 [CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/)。未附原照片。
-- Contains modified Copernicus Sentinel data (2024, 2025), processed by ESA. [Sentinel-2 L2A](https://registry.opendata.aws/sentinel-2-l2a-cogs/)
+- Contains modified Copernicus Sentinel data (2023, 2024, 2025, 2026), processed by ESA. [Sentinel-2 L2A](https://registry.opendata.aws/sentinel-2-l2a-cogs/)
 - [Copernicus DEM GLO-30 / GLO-90](https://registry.opendata.aws/copernicus-dem/) · [数据许可](https://documentation.dataspace.copernicus.eu/APIs/SentinelHub/Data/DEM/resources/license/License-COPDEM-30.pdf)。采用裁切、投影、细分、地形遮挡和光照预计算。图像及预计算素材复用时请保留数据来源和适用许可。
 - produced using Copernicus WorldDEM-30 © DLR e.V. 2010-2014 and © Airbus Defence and Space GmbH 2014-2018 provided under COPERNICUS by the European Union and ESA; all rights reserved
+- 依法或受托负责 Copernicus 计划的机构不承担使用 Copernicus WorldDEM-30 所产生的责任。
 - 天气数据由 [Open-Meteo](https://open-meteo.com/) 提供，按 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) 转换单位、取整、本地化。联网定位使用 [ipwho.is](https://ipwho.is/)。使用服务须遵守提供商条款。
 
 ## 板端

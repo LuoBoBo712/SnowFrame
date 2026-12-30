@@ -6,6 +6,7 @@ namespace scenecard {
 // rebind to Meili. A new request hands the one free slot to the TF task.
 // Even after cancel(), wait for finished() before accessing it again.
 void request(int scene);
+gallery::Card worldStatus(int scene);
 void requestProbe();
 void cancel();
 bool finished();
@@ -22,6 +23,8 @@ gallery::Card meiliStatus();
 // The Namcha pack is read-only. Install a matching pack before reboot.
 const unsigned char* namchaData();
 gallery::Card namchaStatus();
+const unsigned char* everestData();
+gallery::Card everestStatus();
 
 // Only music's TF worker calls these. When busy, a read-only load needs
 // an audio pump on this same task. It must not rescan or remount the card.

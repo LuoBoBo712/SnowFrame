@@ -6,7 +6,7 @@ here=Path(__file__).resolve().parent
 root=here.parents[1]
 headers=('network.h','freertos/FreeRTOS.h','freertos/task.h','esp_event.h','esp_log.h',
          'esp_netif.h','esp_netif_sntp.h','esp_random.h','esp_timer.h','esp_wifi.h',
-         'esp_wifi_default.h','nvs.h','lwip/sockets.h','fcntl.h')
+         'esp_wifi_default.h','nvs.h','lwip/sockets.h','fcntl.h','esp_heap_caps.h','esp_sntp.h')
 with tempfile.TemporaryDirectory(prefix='sf-wifi-test-') as work:
     tmp=Path(work)
     for name in headers:
@@ -19,6 +19,6 @@ with tempfile.TemporaryDirectory(prefix='sf-wifi-test-') as work:
     subprocess.run([os.environ.get('ZIG','zig'),'c++','-std=c++17','-O2','-UNDEBUG','-Werror',
                     '-I',tmp,'-I',root/'board/main',here/'test.cpp','-o',exe],
                    cwd=tmp,env=dict(os.environ,ZIG_LOCAL_CACHE_DIR=str(tmp/'cache')),check=True)
-    result=subprocess.check_output([exe],cwd=tmp,text=True)
+    result=subprocess.check_output([exe],cwd=tmp,text=True,timeout=20)
     print(result,end='')
     (here/'results.txt').write_text(result,'utf8')

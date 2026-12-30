@@ -15,7 +15,8 @@ import engine
 
 ROOT = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parents[1]))
 PAYLOAD = ROOT / ("payload" if getattr(sys, 'frozen', False) else "dist/payload")
-SCENE_SOURCE = ROOT / "scenes" if getattr(sys, "frozen", False) else ROOT
+SCENE_SOURCE = ROOT / "scenes"
+COUNT = len(engine.SCENES)
 BACKUPS = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "SnowFrame" / "Backups"
 NAVY, FG, SOFT, BLUE = "#091322", "#edf5ff", "#a6b7ce", "#75d9ff"
 PANEL = "#112036"
@@ -53,7 +54,7 @@ class App:
             activebackground="#1f3550",activeforeground=FG,font=(FONT,-px(15),"bold"),
             pady=px(7),command=self.choose_export,cursor="hand2")
         self.export_button.pack(fill="x",pady=(px(18),px(6)))
-        label(left,"用读卡器添加贡嘎近景和远景，保留同名文件。",13,SOFT,
+        label(left,f"用读卡器添加 {COUNT} 个山景，建议预留 45 MB。",13,SOFT,
               wraplength=px(317)).pack(fill="x")
         label(right,"安装雪山画框",27,FG,"bold").pack(fill="x")
         label(right,"Waveshare ESP32-S3-Touch-AMOLED-2.16",16,SOFT).pack(fill="x",pady=(px(6),px(16)))
@@ -134,24 +135,26 @@ class App:
             title="选择读卡器内的 FAT32 卡根目录，或先导出到本机文件夹")
         if not folder:
             return
-        if not messagebox.askokcancel("导出贡嘎近景和远景",
-                f"准备将 GGCLOSE.BIN 和 GGWIDE.BIN 写入\n{folder}\n\n"
-                "已有同名文件不会被覆盖。若导出到本机，请再将两个文件复制到 FAT32 卡根目录。",
+        if not messagebox.askokcancel("导出 TF 场景",
+                f"准备将贡嘎、珠峰等 {COUNT} 个场景写入\n{folder}\n\n"
+                "GRCLOSE.BIN、GRWIDE.BIN、W04.BIN 至 W31.BIN\n\n"
+                "已有同名文件不会被覆盖。若导出到本机，请再将这些文件复制到 FAT32 卡根目录。",
                 default="cancel",parent=self.window):
             return
         self.lock()
         self.status.config(text="正在导出场景",fg=BLUE)
-        self.tip.config(text="请勿移除读卡器，写入后会校验两个文件。")
+        self.tip.config(text="先检查同名文件，再逐个写入并校验。请勿移除读卡器。")
         threading.Thread(target=self.export,args=(Path(folder),),daemon=False).start()
 
     def export(self, destination):
         try:
-            count = engine.export_scenes(PAYLOAD, SCENE_SOURCE, destination)
+            count = engine.export_scenes(PAYLOAD, SCENE_SOURCE, destination,
+                                         lambda p: self.events.put(("progress", p)))
         except Exception as exc:
             self.events.put(("export_error","请检查所选目录和剩余空间。\n"+str(exc)[:280]))
             return
-        self.events.put(("export_ok", f"新建 {count} 个文件，两个场景均已校验。\n{destination}\n\n"
-                         "请确保两个文件都在 FAT32 卡根目录。安全弹出卡后，在画框关机时插卡，开机后左滑选景。"))
+        self.events.put(("export_ok", f"新建 {count} 个文件，{COUNT} 个场景均已校验。\n{destination}\n\n"
+                         "请确保文件都在 FAT32 卡根目录。安全弹出卡后，在画框关机时插卡，开机后左滑选景。"))
 
     def go(self):
         if self.busy or self.device is None:
@@ -217,6 +220,8 @@ def main():
             from esptool.loader import StubFlasher
             assert StubFlasher("ESP32-S3").text
             assert (PAYLOAD/"notices.txt").stat().st_size>35000
+            if getattr(sys, "frozen", False):
+                assert {p.name for p in SCENE_SOURCE.iterdir()} == set(engine.SCENES)
         root = tk.Tk()
         if test:
             root.withdraw()

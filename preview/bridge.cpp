@@ -3,6 +3,7 @@
 #include "meili_meta.h"
 #include "close_meta.h"
 #include "wide_meta.h"
+#include "everest_meta.h"
 #include "panel.h"
 #include "gallery_time.h"
 #include "string.h"
@@ -26,7 +27,13 @@ static_assert(Width==480 && Height==480);
 alignas(16) Pixel strip[20*480];
 alignas(16) unsigned rgba[480*480];
 alignas(16) unsigned char pack[wideSize],east[meiliSize],nearPack[closeSize];
-constexpr int day=20802; // 2026-12-15 in China
+constexpr unsigned maxPack(){
+    unsigned size=0;
+    for(const auto& row:worlds)if(row.size>size)size=row.size;
+    return size;
+}
+alignas(16) unsigned char world[maxPack()];
+constexpr int day=20802; // 2026-12-15, summit standard time
 }
 extern "C" __attribute__((export_name("payload")))
 unsigned char* payload(){return pack;}
@@ -38,6 +45,13 @@ extern "C" __attribute__((export_name("selectWide")))
 int selectGongga(int wide){return wide?snow::selectWide(true,pack):snow::selectClose(nearPack);}
 extern "C" __attribute__((export_name("selectMeili")))
 int selectMeiliView(){return snow::selectMeili(east);}
+extern "C" __attribute__((export_name("worldPayload")))
+unsigned char* worldPayload(){return world;}
+extern "C" __attribute__((export_name("selectWorld")))
+int selectWorldView(int id,unsigned bytes){
+    if(id<4 || id>=32 || worlds[id-4].size!=bytes)return 0;
+    return snow::selectWorld(id,world);
+}
 // Re-evaluate after each model switch. Each summit has its own location and horizon.
 extern "C" __attribute__((export_name("lightMinute")))
 int lightMinute(int index){

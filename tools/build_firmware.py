@@ -1,6 +1,7 @@
 """Build and validate the SnowFrame ESP32-S3 payload without touching a device."""
 
 import argparse
+import json
 from hashlib import sha256
 import os
 from pathlib import Path
@@ -30,6 +31,29 @@ def check_assets(main):
             raise ValueError(f"{filename} does not match {name}_meta.h")
 
 
+def external_packs(main):
+    """Resolve the public allowlist only. Never enumerate a personal TF card."""
+    base = ROOT / "scenes"
+    header = (main / "everest_meta.h").read_text(encoding="utf-8")
+    rows = json.loads((base / "worlds.json").read_text(encoding="utf-8"))
+    if [v["scene"] for v in rows] != list(range(4, 32)):
+        raise ValueError("Expected world views 04..31")
+    for filename, source in (("GRCLOSE.BIN", "GGCLOSE.BIN"), ("GRWIDE.BIN", "GGINSTALL.BIN")):
+        data = (base / filename).read_bytes()
+        if data != (main / source).read_bytes():
+            raise ValueError(f"Card and renderer assets differ: {filename}")
+        yield filename, data
+    for row in rows:
+        name = f"W{row['scene']:02d}.BIN"
+        data = (base / name).read_bytes()
+        digest = sha256(data)
+        signature = "{" + ",".join(map(str, digest.digest())) + "}}, // " + str(row["scene"]) + " " + row["id"]
+        if not (name == row["filename"] and row["size"] == len(data) and
+                digest.hexdigest() == row["sha256"] and signature in header):
+            raise ValueError(f"Invalid public TF scene: {name}")
+        yield name, data
+
+
 def check_image(data, limit, name):
     # ESP image header: magic, DIO, 16 MB / 80 MHz, chip ID 9, appended SHA-256.
     if not (56 <= len(data) <= limit and data[0] == 0xE9
@@ -43,7 +67,8 @@ def build(work, jobs):
     shutil.copytree(ROOT / "board", source, ignore=shutil.ignore_patterns(
         ".pio", ".vscode", "build", "sdkconfig", "sdkconfig.*.old", "sdkconfig.gongga"))
     check_assets(source / "main")
-    if any(p.name.lower() in ("namcha.bin", "namcha_preview.inc") for p in source.rglob("*")):
+    packs = list(external_packs(source / "main"))
+    if any(p.name.lower().startswith(("namr", "namcha.bin", "namcha_preview.inc")) for p in source.rglob("*")):
         raise ValueError("Remove private scene resources before a public build")
     env = os.environ.copy()
     env["PLATFORMIO_BUILD_DIR"] = str(work / "build")
@@ -60,12 +85,11 @@ def build(work, jobs):
     check_image(files["bootloader.bin"], 0x8000, "bootloader")
     check_image(files["firmware.bin"], APP_BYTES, "firmware")
     app = files["firmware.bin"]
-    if b"SnowFrame Meili 0.53-public" not in app or b"GGIC" in app:
+    if b"SnowFrame Meili 0.58-public" not in app or b"GGIC" in app or b"NAMR57" in app:
         raise ValueError("Unexpected build or migration command")
     if (source / "main" / "MEILI30.BIN").read_bytes() not in app:
         raise ValueError("Built-in Meili payload missing")
-    for scene in ("GGINSTALL.BIN", "GGCLOSE.BIN"):
-        data = (source / "main" / scene).read_bytes()
+    for scene, data in packs:
         if data in app or sha256(data).digest() not in app:
             raise ValueError(f"Check external placement or scene hash for {scene}")
     output = ROOT / "dist" / "payload"
@@ -99,4 +123,3 @@ def main():
 
 if __name__ == "__main__":
     main()
-

@@ -1,3 +1,4 @@
+PASS standby: extended idle/paused waits, continuous audio lock during dark playback and TF load, wake
 PASS silent worker: manual start, rapid pause, 5 ms TF pump, elapsed time and resume
 PASS EOF: partial final block and pause at EOF return to Ready without advancing
 PASS shutdown: stop on TF callback or during decode, discard stale start

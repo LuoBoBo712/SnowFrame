@@ -14,6 +14,7 @@ uint32_t esp_random(){return 12583;}
 // No files, physical clocks, speakers or device connections. Each PCM block
 // carries its own serial number so a skipped / repeated write fails the test.
 using QueueHandle_t=void*;
+using TickType_t=int;
 struct StaticQueue_t {};
 struct sdmmc_card_t {};
 using portMUX_TYPE=int;
@@ -26,11 +27,22 @@ int64_t esp_timer_get_time(){return now;}
 unsigned priority=3;
 void vTaskPrioritySet(void*,unsigned level){priority=level;}
 
+namespace standby {
+std::atomic<bool> dark{false};
+bool busy=true; // worker acquires the media lock before its initial scan
+unsigned releases=0;
+int lastWait=-1;
+void mediaBusy(bool active){
+    if(busy&&!active)++releases;
+    busy=active;
+}
+}
+
 namespace audio_out {
 bool active=false,failWrite=false,failStart=false;
 unsigned starts=0,writes=0;
 bool start(int rate,int){
-    assert(!active && (rate==48000 || rate==44100));
+    assert(standby::busy && !active && (rate==48000 || rate==44100));
     ++starts;
     active=!failStart;
     return active;
@@ -38,7 +50,7 @@ bool start(int rate,int){
 void stop(){active=false;}
 void volume(int){assert(active);}
 bool write(const int16_t* pcm,size_t frames){
-    assert(active && priority==5 && frames>0 && pcm[0]==writes+1);
+    assert(standby::busy && active && priority==5 && frames>0 && pcm[0]==writes+1);
     if(failWrite)return false;
     ++writes;
     now+=frames*1000000/48000; // completion time, not the start of the write
@@ -50,7 +62,7 @@ namespace scenecard {
 using Pump=void(*)();
 void (*onLoad)(Pump)=nullptr;
 void service(bool mounted,bool busy,Pump pump){
-    assert(mounted && busy==audio_out::active && bool(pump)==busy);
+    assert(standby::busy && mounted && busy==audio_out::active && bool(pump)==busy);
     if(onLoad)onLoad(pump);
 }
 }
@@ -82,6 +94,7 @@ struct Decoder {
     unsigned channels=2;
     int seconds(){return int(length/rate);}
     bool open(const char* file){
+        assert(standby::busy);
         close();
         ++opens;
         if(failAll || strstr(file,"corrupt"))return false;
@@ -111,7 +124,10 @@ void scan(){assert(false);}
 Event queued{};
 bool waiting=false;
 void xQueueSend(void*,Event* e,int){assert(!waiting);queued=*e;waiting=true;}
-bool xQueueReceive(void*,Event* e,int){
+bool xQueueReceive(void*,Event* e,TickType_t wait){
+    assert(standby::busy==audio_out::active);
+    assert(wait==(audio_out::active?0:(standby::dark.load()?420:45)));
+    standby::lastWait=wait;
     if(!waiting)return false;
     waiting=false;
     *e=queued;
@@ -154,11 +170,16 @@ int main(){
     change(State::Ready);
     idle(State::Ready);
     assert(!audio_out::starts && !fake.opens);
+    assert(standby::lastWait==45);
+    standby::dark=true;
+    idle(State::Ready);
+    assert(standby::lastWait==420 && !audio_out::starts && !fake.opens);
 
     play(true);check(State::Playing);
     play(false);check(State::Paused);
     play(true);check(State::Playing);
     assert(fake.opens==1 && fake.reads==1 && !audio_out::writes);
+    const auto locked=standby::releases;
     scenecard::onLoad=[](scenecard::Pump feed){
         feed(); // First block is already decoded.
         assert(audio_out::writes==1 && decoder->reads==1);
@@ -170,11 +191,17 @@ int main(){
     };
     step();
     scenecard::onLoad=nullptr;
+    assert(standby::lastWait==0 && standby::busy && standby::releases==locked);
     assert(audio_out::writes==43);
     play(false);check(State::Paused,1);
     const auto held=position;
     now+=30000000;step();check(State::Paused,1);
     assert(held==position && fake.opened && fake.reads==43);
+    assert(standby::lastWait==420 && standby::releases==locked+1);
+    standby::dark=false;
+    step();check(State::Paused,1);
+    assert(standby::lastWait==45 && held==position);
+    std::puts("PASS standby: extended idle/paused waits, continuous audio lock during dark playback and TF load, wake");
     play(true);step();check(State::Playing,1);
     assert(position==held+block && fake.opens==1);
     std::puts("PASS silent worker: manual start, rapid pause, 5 ms TF pump, elapsed time and resume");

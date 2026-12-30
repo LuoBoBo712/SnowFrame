@@ -99,7 +99,21 @@ body.demo .times button[aria-pressed=true]{background:transparent;color:#b3c0ce}
 #rose svg{color:#f6a8ae}
 .times #rose[aria-pressed=true]{border-color:#f6a8ae66;background:#ef888e23;color:#ffb1bc}
 @media(max-width:516px),(max-height:570px) and (orientation:landscape){.times svg{display:none}}
+#peaks{min-height:0;overflow-y:auto;margin-bottom:16cqw;scrollbar-width:thin;scrollbar-color:#48607a transparent;overscroll-behavior:contain}
+#menu:has(#peaks:not([hidden])),#peaks,#peaks .card{touch-action:pan-y}
+#menu #peaks .card{height:17.4cqw;font-size:4.65cqw;padding-right:2cqw;gap:2.2cqw}
+#menu #peaks .card small{font-size:3.4cqw}
+#menu #peaks .card span{min-width:0}
+#menu #peaks .card span,#menu #peaks .card small,#subtitle{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#menu #peaks .card svg,#menu #peaks .card canvas{flex-shrink:0}
+#menu #peaks .card canvas{object-fit:cover;height:14cqw;width:24cqw}
+#menu #subtitle{max-width:41cqw}
+#menu #peaks .back{font-size:3.5cqw}
+#peak{font-size:clamp(15px,4.1vw,22px)}
 </style>
+<!-- SnowFrame 0.58 · https://github.com/LuoBoBo712/SnowFrame/tree/v0.58
+%%CREDITS%%
+-->
 </head>
 <body>
 <main>
@@ -130,7 +144,7 @@ body.demo .times button[aria-pressed=true]{background:transparent;color:#b3c0ce}
     <button id="meili" class="card" aria-pressed="true" aria-keyshortcuts="1"><canvas width="270" height="165"></canvas><span>梅里雪山<small>明永冰川 · 内置</small></span><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="11"/><path d="m6 12 4 4 8-8"/></svg></button>
     <button id="near" class="card" aria-pressed="false" aria-keyshortcuts="2"><canvas width="270" height="165"></canvas><span>贡嘎近景<small>主峰 · TF 卡</small></span><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="11"/><path d="m6 12 4 4 8-8"/></svg></button>
     <button id="far" class="card" aria-pressed="false" aria-keyshortcuts="3"><canvas width="270" height="165"></canvas><span>贡嘎远景<small>山脊 · TF 卡</small></span><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="11"/><path d="m6 12 4 4 8-8"/></svg></button>
-    <button class="back">右滑返回<svg viewBox="0 0 24 24"><path d="M2 12h20m-7-7 7 7-7 7"/></svg></button>
+    <button class="back">上下选景 · 右滑返回<svg viewBox="0 0 24 24"><path d="M2 12h20m-7-7 7 7-7 7"/></svg></button>
   </div>
 </section></div>
 <button id="exit" type="button" aria-label="退出全屏"><svg viewBox="0 0 24 24"><path d="M3 9h6V3m6 0v6h6m0 6h-6v6m-6 0v-6H3"/></svg></button>
@@ -143,7 +157,7 @@ body.demo .times button[aria-pressed=true]{background:transparent;color:#b3c0ce}
   </button>
   <button id="models" aria-controls="menu" aria-expanded="false" title="左滑选择雪山（M），按 1 / 2 / 3 直接切换">
     <svg viewBox="0 0 24 24"><path d="m2 19 7-12 4 6 3-4 6 10zM7 11l2 1.5L11 11"/></svg>
-    选择雪山<span>← 左滑</span>
+    选择雪山<span>31 景</span>
   </button>
 </nav>
 <div class="codes"><span>2026 年 12 月 15 日</span><span id="zone">北京时间</span></div>
@@ -151,7 +165,7 @@ body.demo .times button[aria-pressed=true]{background:transparent;color:#b3c0ce}
 <div class="times" role="group" aria-label="日照时段">
 <button id="rose" data-min="461" aria-pressed="true"><svg viewBox="0 0 24 24"><path d="M2 18h20M6 21h11M3 14l6-6 4 5 3-3 5 5M12 2v2M6 3l1 2m11-2-1 2"/></svg><span>粉霞</span></button>
 <button id="morning" data-min=""><svg viewBox="0 0 24 24"><path d="M2 17h20M5 21h14m-13-7a6 6 0 1 1 12 0M3 12H1m22 0h-2M12 5V2M5.5 7.5 4 6m14.5 1.5L20 6"/></svg><span>金山</span></button>
-<button data-min="570"><svg viewBox="0 0 24 24"><path d="M2 18h20M6 21h11M7 14a5 5 0 1 1 10 0M12 4V1M3 13H1m22 0h-2M6 7 4 5m14 2 2-2"/></svg>晨光</button>
+<button data-min="570"><svg viewBox="0 0 24 24"><path d="M2 18h20M6 21h11M7 14a5 5 0 1 1 10 0M12 4V1M3 13H1m22 0h-2M6 7 4 5m14 2 2-2"/></svg>上午</button>
 <button id="noon" data-min=""><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="5"/><path d="M12 1v3m0 16v3M1 12h3m16 0h3M4 4l2 2m12 12 2 2M4 20l2-2M18 6l2-2"/></svg>正午</button>
 <button id="evening" data-min=""><svg viewBox="0 0 24 24"><path d="M2 18h20M6 21h12M5 15a7 7 0 1 1 14 0M2 11H1m22 0h-1M12 6V1m-2 3 2 2 2-2"/></svg><span>暮色</span></button>
 <button data-min="1230"><svg viewBox="0 0 24 24"><path d="M20.7 15A9 9 0 0 1 9 3.3 9.2 9.2 0 1 0 20.7 15Z"/></svg>夜晚</button>
@@ -173,6 +187,40 @@ const peaks={
   near:['贡嘎雪山','贡嘎主峰 · 近景'],
   far:['贡嘎雪山','贡嘎主峰 · 远景']
 };
+const worlds=%%WORLDS%%;
+const byName=new Map();
+const list=$('peaks');
+for(const row of worlds){
+  const id='world'+row.id;
+  peaks[id]=[row.name,row.view];
+  byName.set(id,row);
+  const button=$('far').cloneNode(true);
+  button.id=id;
+  button.removeAttribute('aria-keyshortcuts');
+  button.querySelector('span').firstChild.nodeValue=row.name;
+  button.querySelector('small').textContent=row.view;
+  list.insertBefore(button,list.querySelector('.back'));
+}
+let bound='';
+function bind(id){
+  if(bound===id)return true;
+  const row=byName.get(id);
+  let ok;
+  if(row){
+    const s=atob(row.pack);
+    const dest=new Uint8Array(wasm.memory.buffer,wasm.worldPayload(),s.length);
+    for(let i=0;i<s.length;i++)dest[i]=s.charCodeAt(i);
+    ok=wasm.selectWorld(row.id,s.length);
+  }else ok=id==='meili'?wasm.selectMeili():wasm.selectWide(+(id==='far'));
+  if(ok)bound=id;
+  return !!ok;
+}
+function zoneLabel(){
+  const offset=byName.get(view)?.offset??8;
+  const minutes=Math.round(Math.abs(offset)*60);
+  const label='UTC'+(offset<0?'−':'+')+Math.floor(minutes/60)+':'+String(minutes%60).padStart(2,'0');
+  $('zone').textContent=(demo?'演示 · ':'当地标准时 · ')+label;
+}
 let demo=false,view='',begin=0,manualMinute=+sun.value,lightSecond=manualMinute*60;
 let currentMenu='',touch=null,blockTap=false,drawer=null,exitTimer=0;
 const strips={};
@@ -200,7 +248,7 @@ function play(enabled){
   if(demo)begin=performance.now();
   lightSecond=demo?wasm.demoSecond(0):manualMinute*60;
   document.body.classList.toggle('demo',demo);
-  $('zone').textContent=demo?'演示光照 · 北京时间':'北京时间';
+  zoneLabel();
   $('runState').textContent=demo?'播放中':'右滑 →';
   $('switch').setAttribute('aria-checked',demo);
   hints();setTime(Math.floor(lightSecond/60));
@@ -214,24 +262,27 @@ function togglePanel(){
   $('weather').setAttribute('aria-pressed',clock);hints();
 }
 $('weather').onclick=togglePanel;
-// Generate all thumbnails from the same three public scene packs.
-function makeThumbnails(){
+// The browser uses the same frame renderer. Generate the four time swatches on demand.
+function renderSample(minute){
   const source=document.createElement('canvas');
   source.width=source.height=480;
-  const surface=source.getContext('2d');
+  const p=wasm.draw(0,0,0,minute*60,0,0);
+  source.getContext('2d').putImageData(new ImageData(new Uint8ClampedArray(wasm.memory.buffer,p,480*480*4),480,480),0,0);
+  return source;
+}
+function makeStrip(id){
+  strips[id]=[wasm.lightMinute(0),wasm.lightMinute(1),wasm.lightMinute(2),21*60].map(minute=>{
+    const patch=document.createElement('canvas');
+    patch.width=216;patch.height=360;
+    patch.getContext('2d').drawImage(renderSample(minute),132,58,216,360,0,0,216,360);
+    return patch;
+  });
+}
+function makeThumbnails(){
   for(const id of Object.keys(peaks)){
-    if(!(id==='meili'?wasm.selectMeili():wasm.selectWide(+(id==='far'))))
-      throw Error('Missing public scene '+id);
-    strips[id]=[wasm.lightMinute(0),wasm.lightMinute(1),wasm.lightMinute(2),21*60].map((minute,i)=>{
-      const p=wasm.draw(0,0,0,minute*60,0,0);
-      surface.putImageData(new ImageData(new Uint8ClampedArray(wasm.memory.buffer,p,480*480*4),480,480),0,0);
-      const patch=document.createElement('canvas');
-      patch.width=216;patch.height=360;
-      patch.getContext('2d').drawImage(source,132,58,216,360,0,0,216,360);
-      if(i===(id==='meili'?0:2))
-        $(id).querySelector('canvas').getContext('2d').drawImage(source,60,85,360,220,0,0,270,165);
-      return patch;
-    });
+    if(!bind(id))throw Error('Missing scene '+id);
+    const dawn=id==='meili'||byName.get(id)?.hero==='morning';
+    $(id).querySelector('canvas').getContext('2d').drawImage(renderSample(wasm.lightMinute(dawn?0:2)),60,85,360,220,0,0,270,165);
   }
 }
 function setSheet(id){
@@ -241,9 +292,10 @@ function setSheet(id){
     target.getContext('2d').drawImage(strips[view][i],0,0);
   });
   $('menuTitle').textContent=light?'光照演示':'选择雪山';
-  $('subtitle').textContent=light?peaks[view][0]:'';
+  $('subtitle').textContent=light?peaks[view][0]:'31 景';
   $('demoMenu').hidden=!light;$('peaks').hidden=light;
   menu.hidden=false;
+  if(!light)list.scrollTop=Math.max(0,$(view).offsetTop-list.offsetTop-list.clientHeight/3);
 }
 function position(id,shown,ms=0){
   menu.style.transition=ms?'transform '+ms+'ms cubic-bezier(.18,.66,.36,1)':'none';
@@ -299,8 +351,9 @@ function endDrawer(cancel){
 function selectView(id){
   if(!wasm||!Object.hasOwn(peaks,id))return false;
   const meili=id==='meili';
-  if(!(meili?wasm.selectMeili():wasm.selectWide(+(id==='far'))))return false;
-  view=id;
+  if(!bind(id))return false;
+  if(!strips[id])makeStrip(id);
+  view=id;zoneLabel();
   const [title,description]=peaks[id];
   $('peak').textContent=title;
   $('label').textContent=description;
@@ -313,8 +366,8 @@ function selectView(id){
     sun.style.setProperty('--'+part,minute/14.4+'%');
   }
   $('rose').dataset.min=Math.round(wasm.demoSecond(2050)/60);
-  $('morning').querySelector('span').textContent=meili?'金山':'日出';
-  $('evening').querySelector('span').textContent=meili?'暮色':'金山';
+  $('morning').querySelector('span').textContent=meili?'金山':'晨光';
+  $('evening').querySelector('span').textContent=meili?'暮色':'晚照';
   if(demo)lightSecond=demoAt(performance.now());
   setTime(Math.floor(lightSecond/60));
   closeMenu();changed=true;return true;

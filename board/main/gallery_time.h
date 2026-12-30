@@ -20,6 +20,29 @@ inline int demoSecond(int day,unsigned elapsedMs){
             sun.morning+2180,sun.noon,sun.evening-2180,sun.evening,int(snow::crossing(day,true,0)+.5),
             sun.last,sun.last+3100,86400,86400+sun.first-3100};
         for(int i=0;i<size;i++)sec[i]=marks[i];
+        // On a lower summit a neighbouring crest may delay first light
+        // beyond geometric sunrise or cut off evening light early.
+        if(snow::isEverest){
+            if(sec[6]<=sec[5]+30)sec[6]=sec[5]+125;
+            if(sec[7]<=sec[6]+30)sec[7]=sec[6]+250;
+            if(sec[8]<=sec[7]+30)sec[8]=sec[7]+1600;
+            if(sec[12]>=sec[13]-30)sec[12]=sec[13]-125;
+            if(sec[11]>=sec[12]-30)sec[11]=sec[12]-250;
+            if(sec[10]>=sec[11]-30)sec[10]=sec[11]-1600;
+        }
+        // Preserve solar noon and civil midnight as hard anchors. Compress
+        // twilight when it extends past midnight (Alaska in June). Each
+        // segment must advance, including the wrap back to the first frame.
+        constexpr int gap=2;
+        sec[15]=86400;
+        for(int i=8;i>=0;--i)
+            if(sec[i]>sec[i+1]-gap)sec[i]=sec[i+1]-gap;
+        if(sec[0]<gap)sec[0]=gap;
+        for(int i=1;i<15;++i)
+            if(sec[i]<sec[i-1]+gap)sec[i]=sec[i-1]+gap;
+        for(int i=14;i>9;--i)
+            if(sec[i]>sec[i+1]-gap)sec[i]=sec[i+1]-gap;
+        sec[16]=sec[15]+sec[0];
         // Monotone cubic Hermite slopes, including the midnight wrap.
         float rate[size-1];
         for(int i=0;i<size-1;i++)rate[i]=float(sec[i+1]-sec[i])/(at[i+1]-at[i]);

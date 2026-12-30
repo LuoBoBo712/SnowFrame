@@ -207,23 +207,26 @@ bool directed(unsigned now,bool valid,bool active,bool multi,int along,int acros
     if(!valid || !active || multi || finger.blocked || now-finger.start>=1200)return false;
     return along>=72 && along>=2*__builtin_abs(across);
 }
-// Three public scenes. Show an optional fourth row only for an installed extension.
-enum MountainRow {Meili,NearPeak,Wide,Namcha,Rows};
-gallery::Card rowStorage(int row,const gallery::Status& s){
-    return row==Namcha?s.namchaCard:row==Meili?s.meiliCard:row==Wide?s.card:s.closeCard;
+using snow::Pixel;
+struct Letter {unsigned key,offset; unsigned char w,h; signed char x,y; unsigned char adv;};
+#include "relief_menu.inc"
+// The image atlas, text and rows are dense. Only the gallery API uses
+// stable scene IDs, which are neither sequential nor in display order.
+constexpr int Rows=5, sceneCount=sizeof(sceneIds)/sizeof(*sceneIds);
+constexpr int pageCount=(sceneCount+Rows-1)/Rows;
+static_assert(sceneIds[0]==gallery::Meili);
+int sceneSlot(int id){
+    for(int i=0;i<sceneCount;++i)if(sceneIds[i]==id)return i;
+    return 0;
 }
-constexpr int cardHeight=78;
-struct Picker {
-    int top,step,count;
-    explicit Picker(const gallery::Status& s){
-        const bool extra=s.namcha || s.namchaCard==gallery::Card::Ready || s.namchaCard==gallery::Card::Error;
-        top=extra?80:96;step=extra?84:96;count=extra?Rows:Namcha;
-    }
-};
+int selectedSlot=0;
+std::atomic<int> mountainPage{0};
+int renderedPage=0;
+gallery::Card rowCards[Rows]{};
+constexpr int prevPageX=216,nextPageX=340;
+constexpr int cardTop=80, cardStep=68, cardHeight=62;
+static_assert(cardTop+(Rows-1)*cardStep+cardHeight<=416);
 constexpr int switchTop=280, switchHeight=118;
-// A rescan can add/remove a row while the finger is down. Do not
-// interpret the release as a tap on a different card.
-int pressedRows=0;
 void sideTouch(unsigned flags,board::Contact::Result g){
     const bool lighting=flags&DemoPage;
     if(g!=board::Contact::Tap)return;
@@ -235,15 +238,17 @@ void sideTouch(unsigned flags,board::Contact::Result g){
             if(y<switchTop || y>=switchTop+switchHeight)return;
             gallery::setDemo(!s.demo);
         }else{
-            const Picker layout(s);
-            if(pressedRows!=layout.count || y<layout.top)return;
-            int row=(y-layout.top)/layout.step;
-            if(row>=layout.count || (y-layout.top)%layout.step>=cardHeight)return;
-            if(rowStorage(row,s)!=gallery::Card::Ready)return;
-            // A tap on Meili also cancels any pending return from a TF rescan.
-            if(row==Namcha)gallery::selectNamcha();
-            else if(row==Meili)gallery::selectMeili();
-            else gallery::select(row==Wide);
+            const int p=mountainPage.load();
+            if(y<cardTop){
+                if(__builtin_abs(x-prevPageX)<=31)mountainPage.store((p+pageCount-1)%pageCount);
+                if(__builtin_abs(x-nextPageX)<=31)mountainPage.store((p+1)%pageCount);
+                return;
+            }
+            int row=(y-cardTop)/cardStep;
+            if(row>=Rows || (y-cardTop)%cardStep>=cardHeight)return;
+            const int slot=p*Rows+row;
+            if(slot>=sceneCount || gallery::availability(sceneIds[slot])!=gallery::Card::Ready)return;
+            gallery::selectScene(sceneIds[slot]);
         }
     }
     intent.store(flags&~Sides);
@@ -417,6 +422,10 @@ void sample(unsigned now,bool valid,bool active,bool multi,int x,int y){
     if(!captured && point && wasDown && !sliding && now-finger.start<1200){
         follow.page=gesture::begin(current,finger.y0,dx,dy);
         if(follow.page!=Page::None){
+            if(follow.page==Page::Mountains && current==Page::None){
+                const int selected=gallery::status().scene;
+                mountainPage.store(sceneSlot(selected)/Rows);
+            }
             finger.moved=true;
             firstTap=false;candidate=Idle;confirmed=false;
             scrub.store(0);
@@ -457,7 +466,6 @@ void sample(unsigned now,bool valid,bool active,bool multi,int x,int y){
     const int x0=finger.x0,y0=finger.y0;
     if(firstTap && now-lastTap>535)firstTap=false;
     if(flags&Sides){
-        if(!wasDown && point && (flags&Mountains))pressedRows=Picker(gallery::status()).count;
         sideTouch(flags,g);
         return;
     }
@@ -509,17 +517,28 @@ void service(){
     if((next&Sides) || latched.page==Page::Demo || latched.page==Page::Mountains){
         auto s=gallery::status();
         if((next&Mountains) && !(view&Mountains)){
-            auto retryPack=[](gallery::Card c){
-                return c==gallery::Card::Missing || c==gallery::Card::Error;
-            };
-            if(retryPack(s.closeCard)||retryPack(s.card)||retryPack(s.namchaCard)){
+            for(int id:sceneIds){
+                const auto c=gallery::availability(id);
+                if(c!=gallery::Card::Missing && c!=gallery::Card::Error)continue;
                 gallery::probe();
                 if(music::status().state==State::NoCard)music::post(Cmd::Rescan);
+                break;
             }
         }
-        if(s.demo!=galleryView.demo||s.far!=galleryView.far||s.meili!=galleryView.meili||
-           s.card!=galleryView.card||s.meiliCard!=galleryView.meiliCard||s.closeCard!=galleryView.closeCard||
-           s.namcha!=galleryView.namcha||s.namchaCard!=galleryView.namchaCard){
+        // Publish a single snapshot for all strips, even if a TF probe finishes
+        // during rendering. The sensor only updates the request for the next frame.
+        if((next&Mountains) || latched.page==Page::Mountains){
+            const int pageNumber=mountainPage.load();
+            if(renderedPage!=pageNumber){renderedPage=pageNumber;++rev;}
+            for(int row=0;row<Rows;++row){
+                const int slot=renderedPage*Rows+row;
+                if(slot>=sceneCount)break;
+                const auto c=gallery::availability(sceneIds[slot]);
+                if(rowCards[row]!=c){rowCards[row]=c;++rev;}
+            }
+        }
+        if(s.demo!=galleryView.demo || s.scene!=galleryView.scene){
+            selectedSlot=sceneSlot(s.scene);
             galleryView=s;
             ++rev;
         }
@@ -568,11 +587,9 @@ int brightness(int automatic){
 }
 
 namespace {
-using snow::Pixel;
-struct Letter {unsigned key,offset; unsigned char w,h; signed char x,y; unsigned char adv;};
 #include "settings_font.inc"
-#include "gallery_assets.inc"
-#include "namcha_glyphs.inc"
+static_assert(sizeof(sceneTitle)/sizeof(*sceneTitle)==sceneCount);
+static_assert(sizeof(sceneCaption)/sizeof(*sceneCaption)==sceneCount);
 constexpr Pixel rgb(unsigned v){return Pixel(((v>>8)&0xf800)|((v>>5)&0x7e0)|((v>>3)&31));}
 constexpr Pixel bg=rgb(0x071320),fg=rgb(0xf5f8ff),muted=rgb(0xabbfd3),
     muted2=rgb(0x84a2bf),card=rgb(0x102336),rail=rgb(0x344b60),accent=rgb(0xffc176),
@@ -591,13 +608,12 @@ const Letter* find(unsigned key,bool required=true,const unsigned char** data=nu
         if(glyphs[m].key<key)l=m+1;else r=m;
     }
     if(data){
-        l=0;r=sizeof(galleryGlyphs)/sizeof(*galleryGlyphs);
+        l=0;r=sizeof(reliefGlyphs)/sizeof(*reliefGlyphs);
         while(l<r){
             int m=(l+r)/2;
-            if(galleryGlyphs[m].key==key){*data=galleryMasks;return galleryGlyphs+m;}
-            if(galleryGlyphs[m].key<key)l=m+1;else r=m;
+            if(reliefGlyphs[m].key==key){*data=reliefMasks;return reliefGlyphs+m;}
+            if(reliefGlyphs[m].key<key)l=m+1;else r=m;
         }
-        for(const auto& g:namchaGlyphs)if(g.key==key){*data=namchaMasks;return &g;}
     }
 #ifdef SETTINGS_TEST
     if(required){
@@ -921,21 +937,17 @@ struct Canvas {
     // renderer touches only its own strip and shares no scratch buffers.
     void portrait(int x,int y,bool thumb,int n,bool unavailable=false){
         constexpr int dayWidth=106,dayHeight=177;
-        constexpr int thumbWidth=120,thumbHeight=88;
-        static_assert(sizeof(galleryThumbs)==Namcha*thumbWidth*thumbHeight);
-        static_assert(sizeof(galleryPhotos)==8*dayWidth*dayHeight);
-        int w=thumb?thumbWidth:dayWidth,h=thumb?66:dayHeight;
+        constexpr int thumbWidth=96,thumbHeight=52;
+        static_assert(sizeof(reliefThumb)==sceneCount*thumbWidth*thumbHeight);
+        static_assert(sizeof(reliefLight)==sceneCount*4*53*89);
+        static_assert(sizeof(reliefColor)==sceneCount*5*256*sizeof(Pixel));
+        int w=thumb?thumbWidth:dayWidth,h=thumb?thumbHeight:dayHeight;
         if(x>=left+width||x+w<=left)return;
         int a=left>x?left-x:0,b=left+width<x+w?left+width-x:w;
-        // The demo strip illustrates a lighting cycle. Both Gongga angles
-        // share a strip. The shader and mountain data come from the renderer.
-        // An optional private pack has no distributable preview. Draw
-        // an original day/night mountain icon for this entry instead.
-        const bool icon=thumb?n==Namcha:galleryView.namcha;
-        const int i=icon?0:n+(!thumb && galleryView.meili?4:0);
-        const Pixel* pal=galleryColors+256*(thumb?i:Namcha+i);
-        const auto* image=(thumb?galleryThumbs:galleryPhotos)+i*w*(thumb?thumbHeight:dayHeight)+(thumb?11*thumbWidth:0);
-        int r=thumb?16:22;
+        const int slot=thumb?n:selectedSlot;
+        const Pixel* pal=reliefColor+(slot*5+(thumb?0:n+1))*256;
+        const auto* image=thumb?reliefThumb+slot*w*h:reliefLight+(4*slot+n)*53*89;
+        int r=thumb?14:22;
         for(int v=0;v<h;++v){
             int bottom=v<h/2?v:h-1-v;
             int dy=bottom<r?2*(r-bottom)-1:0;
@@ -945,20 +957,7 @@ struct Canvas {
                 int ww=thumb?w:dayWidth*4;
                 int edge=ix<ww/2?ix:ww-1-ix;
                 int dx=edge<r?2*(r-edge)-1:0;
-                Pixel color=pal[image[v*w+u]];
-                if(icon){
-                    const int phase=thumb?1:n;
-                    constexpr Pixel sky[]={0x7bd1,0x3414,0x3850,0x1085};
-                    constexpr Pixel sun[]={0xfed2,0xfffe,0xfb67,0xcebe};
-                    const int px=u*100/w,py=v*100/h;
-                    const int dx=px-77,dy=py-(phase==1?20:32);
-                    color=over(sky[phase],sun[phase],py/5);
-                    if(dx*dx+dy*dy<65)color=sun[phase];
-                    const int slope=py-20-__builtin_abs(px-44);
-                    if(slope>=0)color=slope<15?sun[phase]:px<44?rgb(0x31547c):rgb(0x192f4b);
-                    if(py>53+__builtin_abs(px-82)/2)color=rgb(0x102234);
-                    if(py>67+px/4)color=bg;
-                }
+                Pixel color=pal[image[thumb?v*w+u:(v/2)*53+u/2]];
                 if(dim)color=over(color,bg,dim);
                 Pixel& p=at(x+u,y+v);
                 if(!dy||!dx){p=color;continue;}
@@ -989,7 +988,7 @@ struct Canvas {
     }
     void demoPanel(){
         text("光照演示",31,36,46,fg);
-        text(galleryView.namcha?"南迦巴瓦峰":galleryView.meili?"梅里雪山":"贡嘎雪山",20,178,49,muted);
+        text(sceneTitle[selectedSlot],20,178,49,muted);
         closeButton();
         constexpr const char* times[]={"日出","正午","日落","星夜"};
         for(int n=0;n<4;++n){
@@ -1030,32 +1029,41 @@ struct Canvas {
             }
         }
     }
-    void mountainRow(int row,int y){
-        const bool far=row==Wide;
-        const bool selected=row==(galleryView.namcha?Namcha:galleryView.meili?Meili:galleryView.far?Wide:NearPeak);
-        const auto storage=rowStorage(row,galleryView);
+    void mountainRow(int row){
+        const int y=cardTop+row*cardStep;
+        const int slot=renderedPage*Rows+row;
+        if(slot>=sceneCount)return;
+        const bool selected=slot==selectedSlot;
+        const auto storage=rowCards[row];
         const bool disabled=storage!=gallery::Card::Ready;
         Pixel base=selected?rgb(0x26272b):card;
-        box(28,y,424,cardHeight,24,selected?accent:base);
-        if(selected)box(30,y+2,420,cardHeight-4,22,base);
-        portrait(37,y+6,true,row,disabled);
-        text(row==Namcha?"南迦巴瓦峰":row==Meili?"梅里雪山":far?"贡嘎远景":"贡嘎近景",28,174,y+24,disabled?muted:fg);
+        box(28,y,424,cardHeight,20,selected?accent:base);
+        if(selected)box(30,y+2,420,cardHeight-4,18,base);
+        portrait(36,y+5,true,slot,disabled);
+        text(sceneTitle[slot],28,150,y+19,disabled?muted:fg);
         Pixel label=selected?accent:muted;
-        const char* subtitle=row==Namcha?"TF 卡 · 索松村":row==Meili?"内置 · 明永冰川":"TF 卡";
+        const char* subtitle=sceneCaption[slot];
         if(disabled){
             if(storage==gallery::Card::Checking)subtitle="TF 卡 · 正在读取…";
             else if(storage==gallery::Card::Missing)subtitle="TF 卡 · 未找到";
             else subtitle="TF 卡 · 读取失败";
         }
-        storageMark(176,y+57,row!=Meili,label,base);
-        text(subtitle,18,204,y+57,label);
-        checkmark(414,y+39,selected,disabled);
+        storageMark(152,y+46,sceneIds[slot]!=gallery::Meili,label,base);
+        text(subtitle,18,180,y+46,label);
+        checkmark(414,y+cardHeight/2,selected,disabled);
     }
     void mountainPanel(){
         text("选择雪山",31,36,46,fg);
+        for(int sign:{-1,1}){
+            const int cx=sign<0?prevPageX:nextPageX;
+            dot(cx,46,23,card);
+            for(int t=-9;t<=9;++t)dot(cx+sign*(5-__builtin_abs(t)),46+t,2,blue);
+        }
+        char number[16];
+        std::snprintf(number,sizeof number,"%d/%d",renderedPage+1,pageCount);
+        center(number,20,(prevPageX+nextPageX)/2,46,fg);
         closeButton();
-        const Picker layout(galleryView);
-        for(int i=0;i<layout.count;i++)mountainRow(i,layout.top+i*layout.step);
+        for(int i=0;i<Rows;i++)mountainRow(i);
         swipeHint(false);
     }
     void network(){

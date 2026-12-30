@@ -1,4 +1,5 @@
 #include "provision.h"
+#include "esp_heap_caps.h"
 #include "station_memory.h"
 #include "network.h"
 #include "freertos/FreeRTOS.h"
@@ -7,6 +8,7 @@
 #include "esp_log.h"
 #include "esp_netif.h"
 #include "esp_netif_sntp.h"
+#include "esp_sntp.h"
 #include "esp_random.h"
 #include "esp_timer.h"
 #include "esp_wifi.h"
@@ -37,6 +39,9 @@ void confirmLink(){
     stationLink.compare_exchange_strong(assigned,Link::Verified);
 }
 std::atomic<unsigned> clicks{0};
+enum class Power { Awake, Requested, Parked };
+std::atomic<Power> power{Power::Awake};
+TaskHandle_t owner=nullptr;
 esp_netif_t *sta=nullptr,*ap=nullptr;
 bool initialized=false,on=false,servicesStarted=false;
 bool autoIp=true;
@@ -164,11 +169,15 @@ bool startRadio(){
     esp_wifi_set_ps(WIFI_PS_MIN_MODEM);
     return true;
 }
-void stopRadio(){
-    if(on)esp_wifi_stop();
+bool stopRadio(){
+    if(on){
+        const esp_err_t rc=esp_wifi_stop();
+        if(rc!=ESP_OK && rc!=ESP_ERR_WIFI_NOT_STARTED)return false;
+    }
     on=false;
     clearLink();
     retry={};
+    return true;
 }
 bool restoreStation(){
     if(!saved.count)return true;
@@ -202,6 +211,8 @@ void autoConnect(int64_t now){
     }
     if(now<retry.at)return;
     if(!on&&!restoreStation()){retry.at=now+30*second;return;}
+    // A different remembered router needs a fresh location and forecast.
+    if(retry.index!=0)snow::stationReady(false);
     if(associate(saved.entries[retry.index]))retry.begin(now);
     else retry.reject(now,saved.count);
 }
@@ -356,9 +367,13 @@ void pollPage(){
     if(client<0)return;
     uint32_t address=ntohl(who.sin_addr.s_addr);
     if(who.sin_family==AF_INET&&address>apAddress&&address<0xc0a804ffu&&nonblock(client)){
-        static char request[2304];
-        serve(client,request,sizeof request);
-        portal::wipe(request,sizeof request);
+        constexpr size_t capacity=2304;
+        auto *request=static_cast<char*>(heap_caps_calloc(capacity,1,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT));
+        if(request){
+            serve(client,request,capacity);
+            portal::wipe(request,capacity);
+            heap_caps_free(request);
+        }
     }
     close(client);
 }
@@ -390,8 +405,30 @@ void checkAttempt(int64_t now){
 }
 void worker(void*){
     readSaved();
-    bool link=false;
+    bool link=false,parking=false;
     for(;;){
+        // A live setup portal retains its original timeout and HTTP exchanges.
+        // The worker remains the sole owner of radio transitions and retries.
+        if(listener<0 && power.load()!=Power::Awake){
+            parking=true;
+            link=false;
+            if(!snow::pauseServices() || !stopRadio()){
+                ulTaskNotifyTake(pdTRUE,pdMS_TO_TICKS(100));
+                continue;
+            }
+            if(servicesStarted)esp_sntp_stop();
+            Power expected=Power::Requested;
+            if(power.compare_exchange_strong(expected,Power::Parked)){
+                ESP_LOGI(tag,"standby radio=off");
+                while(power.load()==Power::Parked)
+                    ulTaskNotifyTake(pdTRUE,portMAX_DELAY);
+            }
+            continue;
+        }
+        if(parking){
+            parking=false;
+            ESP_LOGI(tag,"standby radio=resume");
+        }
         if(clicks.exchange(0)&1u){
             if(listener>=0)leave();
             else if(!enter()){
@@ -418,13 +455,24 @@ void worker(void*){
             if(up)startServices(now);
         }
         if(listener>=0&&link){link=false;snow::stationReady(false);}
-        vTaskDelay(pdMS_TO_TICKS(listener>=0?25:180));
+        ulTaskNotifyTake(pdTRUE,pdMS_TO_TICKS(listener>=0?25:180));
     }
 }
 }
 void init(bool nvsOK){
-    if(!nvsOK||xTaskCreatePinnedToCore(worker,"provision",7168,nullptr,3,nullptr,0)!=pdPASS)
+    if(!nvsOK||xTaskCreatePinnedToCore(worker,"provision",7168,nullptr,3,&owner,0)!=pdPASS)
         ESP_LOGW(tag,"Offline mode, setup unavailable");
+}
+void setStandby(bool asleep){
+    if(asleep){
+        Power expected=Power::Awake;
+        if(!power.compare_exchange_strong(expected,Power::Requested))return;
+    }else if(power.exchange(Power::Awake)==Power::Awake)return;
+    if(owner)xTaskNotifyGive(owner);
+}
+bool standbyReady(){
+    const Power state=power.load();
+    return state==Power::Parked || (!owner && state==Power::Requested);
 }
 void toggle(){clicks.fetch_add(1);}
 Status status(){

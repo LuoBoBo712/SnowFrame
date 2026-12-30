@@ -3,3 +3,4 @@ Legacy association, wrong identity, 100 repeated reconnects without flash writes
 IP and AP confirmation, timeout, duplicate suppression, credential update, reboot and write failure recovery OK.
 Five-entry LRU, exact 32-byte names, fallback, recency after reboot and DHCP timeout OK.
 Full-round backoff, late disconnect during commit and subsequent recovery OK.
+Standby: active setup, HTTP deferral, radio stop retry, parked wait, reconnect, SNTP and early wake OK.

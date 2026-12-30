@@ -6,6 +6,7 @@ import io
 import json
 import os
 import re
+import shutil
 import tempfile
 import time
 from pathlib import Path
@@ -15,9 +16,10 @@ import serial
 from serial.tools.list_ports import comports
 from esptool import cmds
 
-VERSION = "0.53"
+VERSION = "0.58"
 MARKER = f"SnowFrame Meili {VERSION}-public".encode("ascii")
-SCENES = ("GGCLOSE.BIN", "GGWIDE.BIN")
+# Only package the public packs. Never enumerate additional files from a TF card.
+SCENES = ("GRCLOSE.BIN", "GRWIDE.BIN", *(f"W{i:02}.BIN" for i in range(4, 32)))
 SIZE = 0x1000000
 TABLE = 0x8000
 APP = 0x110000
@@ -63,7 +65,7 @@ def images(folder):
 
 
 def scenes(folder, source):
-    """Verify both public TF packs before creating anything in the export folder."""
+    """Verify all public TF packs before creating anything in the export folder."""
     manifest = json.loads((folder / "sha256.json").read_text("utf8"))
     packs = {}
     for name in SCENES:
@@ -74,7 +76,7 @@ def scenes(folder, source):
     return packs
 
 
-def export_scenes(folder, source, destination):
+def export_scenes(folder, source, destination, progress=None):
     """Explicit folder export only. Never write through the serial connection."""
     packs = scenes(folder, source)
     require(destination.is_dir(), "请选择已有的文件夹或读卡器中的 TF 卡根目录。")
@@ -87,7 +89,11 @@ def export_scenes(folder, source, destination):
                     name + " 已存在且内容不同，已保留原文件。请先备份并移走它，或另选空目录。")
         else:
             pending.append((path, data))
-    for path, data in pending:
+    if pending:
+        needed = sum(len(data) for _, data in pending)
+        require(shutil.disk_usage(destination).free >= needed,
+                f"可用空间不足，待导出的场景需要至少 {(needed + 999999)//1000000} MB。")
+    for index, (path, data) in enumerate(pending, 1):
         # Verify before publishing the file. Windows rename refuses an existing
         # destination, including one created after the conflict check above.
         with tempfile.NamedTemporaryFile(dir=destination, prefix="sf-", suffix=".tmp",
@@ -107,6 +113,8 @@ def export_scenes(folder, source, destination):
             finally:
                 staging.close()
                 tmp.unlink(missing_ok=True)
+        if progress:
+            progress(100 * index / len(pending))
     return len(pending)
 
 
@@ -219,8 +227,9 @@ def deploy(device, folder, backups, log, progress):
     progress(94)
 
 
-STATUS = re.compile(rb"gallery status demo=\d far=\d card=(\d) meili=\d meiliCard=(\d)"
-                    rb"(?: [a-zA-Z]+=\d)* closeCard=(\d)")
+STATUS = re.compile(rb"gallery status demo=\d far=\d card=([0-3]) meili=\d meiliCard=([0-3])"
+                    rb"(?: [a-zA-Z]+=\d)* closeCard=([0-3]) everest=\d everestCard=([0-3])"
+                    rb" scene=\d+ ready=(\d+) checking=(\d+)\b")
 
 
 def confirm(device):
@@ -249,16 +258,20 @@ def confirm(device):
                     if not row:
                         continue
                     state = tuple(map(int, row.groups()))
-                    if 0 in state:
+                    wide, meili, close, first, ready, checking = state
+                    if checking or 0 in (wide, meili, close, first):
                         continue
-                    wide, meili, close = state
                     if meili != 1:
                         return "画框已启动，内置梅里场景异常。请核对版本与画面。"
-                    if wide == close == 1:
-                        return "梅里雪山已启动，检测到两个贡嘎场景文件。左滑可切换，加载时会校验文件。"
-                    if 3 in (wide, close):
-                        return "梅里雪山已启动。请备份并检查 TF 卡上的贡嘎场景文件，文件大小或读取状态异常。"
-                    return "梅里雪山已启动。需要更多视角时，可用读卡器和「导出 TF 场景」添加贡嘎近景与远景。"
+                    if 3 in (wide, close, first):
+                        return "梅里雪山已启动。部分 TF 场景文件大小或读取状态异常，请先备份再检查。"
+                    if not 1 <= ready <= len(SCENES) + 1:
+                        return "梅里雪山已启动。请核对固件和 TF 场景版本。"
+                    count = ready - 1  # Meili is on the board.
+                    if count == len(SCENES):
+                        return f"梅里雪山已启动，检测到全部 {count} 个 TF 场景。左滑可切换，加载时会校验文件。"
+                    return (f"梅里雪山已启动，检测到 {count} 个 TF 场景。"
+                            "如需补齐，可用读卡器和「导出 TF 场景」添加。")
         except serial.SerialException:
             time.sleep(.5)
     if state:

@@ -112,7 +112,7 @@ int main(){
     assert(selectMeili(peak));
     prefs::init(true);
     gallery::fake.meili=true;
-    gallery::fake.namchaCard=gallery::Card::Missing;
+    gallery::fake.scene=gallery::Meili;
     Weather w{};
     w.feed=Feed::Demo;w.temp=9;w.humidity=68;w.wind10=24;w.dir=0;w.icon=1;
     Panel info{20802,7*3600+59*60,Sync::Local,w,83,true};

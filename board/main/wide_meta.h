@@ -11,4 +11,4 @@ inline constexpr unsigned wide_midCloud=1765824;
 inline constexpr unsigned wide_nearCloudIndex=1863760;
 inline constexpr unsigned wide_nearCloud=1866464;
 inline constexpr unsigned wideSize=1947686;
-inline constexpr unsigned char wideSHA[32]={153,194,63,202,160,191,236,173,160,17,153,1,46,242,129,54,16,37,91,118,200,212,255,27,195,3,94,6,27,223,222,36};
+inline constexpr unsigned char wideSHA[32]={89,66,186,50,197,163,67,96,25,60,18,78,205,33,198,27,44,169,249,136,10,109,233,26,1,189,168,98,106,239,4,31};

@@ -35,14 +35,14 @@ static Pixel meiliKey(int id,int band,unsigned k){
     if(f)p=blend(p,src[k+wideSwatches],f==1?11:21);
     return exposed(p,stepEV[correction]);
 }
-// Each Namcha key is sampled from the same ground hit as every other key.
+// Each Namcha or Everest key is sampled from the same ground hit as every other key.
 static Pixel sampleKey(int id,int band,unsigned k){
     if(isMeili)return meiliKey(id,band,k);
     return sceneKeys[(id?17*band+id:0)*wideSwatches+k];
 }
 static Pixel* endpoint(int id,int season,int avoid){
     static int saved[2]={-1,-1};
-    const int group=season*64+(isMeili?1000000:0);
+    const int group=season*64+(isMeili?1000000:isEverest?worldScene*1000000:0);
     const int tag=group+id;
     if(saved[0]==tag)return lightFrames;
     if(saved[1]==tag)return lightFrames+wideSwatches;
@@ -101,7 +101,11 @@ static void updateLamps(int left,int right,unsigned mix,int season,unsigned rose
     constexpr unsigned pairOffset=10*namchaLampColors;
     constexpr unsigned count=namchaLampColors?namchaLampColors:1;
     // Wide and close never access these extra palette slots.
+#ifdef ESP_PLATFORM
+    Pixel *const a=lampScratch,*const b=a+count,*const r=b+count;
+#else
     static Pixel a[count],b[count],r[count];
+#endif
     const bool L=left==0||left==1||left==15;
     const bool R=right==0||right==1||right==15;
     if(L||R||rose){
@@ -135,16 +139,34 @@ void prepareLight(int day,int second){
     const unsigned rose=dawnRose(day,second);
     // The new pulse is independent of the sky and directional key caches.
     static int oldRose=-1;
-    const bool roseChanged=int(rose)!=oldRose;
+    // The rebind through Meili may not itself have rendered a frame.
+    // Key both the sky and the local palette by the actual world index.
+    static int previousWorld=-1;
+    const bool roseChanged=int(rose)!=oldRose || previousWorld!=worldScene;
+    previousWorld=worldScene;
     oldRose=int(rose);
-    const bool continuous=isNamcha||isMeili||animateSun||rose;
-    const int skyKey=(continuous?131072:0)+(isNamcha?65536:isMeili?262144:distant?32768:0)+((p.from*8+p.to)*257)+(continuous?p.weight:int(skyMix));
+    const bool continuous=isNamcha||isMeili||isEverest||animateSun||rose;
+    const int skyKey=(continuous?131072:0)+(isEverest?524288:isNamcha?65536:isMeili?262144:distant?32768:0)+((p.from*8+p.to)*257)+(continuous?p.weight:int(skyMix));
+    // During Alaskan summer the twilight sky can stay visible through
+    // civil midnight. Crossfade evening and morning over lower culmination.
+    // Elsewhere the existing sky table and transitions are unchanged.
+    unsigned alt=0;
+    if(isEverest && (lat>60. || lat< -60.) && s.el<=1.5 && s.el> -10.){
+        alt=unsigned(256*ramp(160.f,200.f,float(__builtin_fabs(s.hour)))+.5f);
+    }
+    auto opposite=[](int k){return k==0?0:8-k;};
     static int lastSky=-1;
-    if(roseChanged||lastSky!=skyKey){
+    static unsigned lastAlt=0;
+    if(roseChanged||lastSky!=skyKey||lastAlt!=alt){
         const int stride=distant?320:272;
         for(int j=0;j<stride;j++){
             Pixel x=sceneDaily[p.from*stride+j],y=sceneDaily[p.to*stride+j];
             Pixel v=continuous?tween(x,y,p.weight,j):blend(x,y,skyMix);
+            if(alt){
+                const Pixel ax=sceneDaily[opposite(p.from)*stride+j];
+                const Pixel ay=sceneDaily[opposite(p.to)*stride+j];
+                v=tween(v,tween(ax,ay,p.weight,j),alt,j);
+            }
             if(rose){
                 // Keep high sky blue-violet and add a much fainter reflection
                 // to the clouds. No tint is applied to the bezel or the UI.
@@ -159,6 +181,11 @@ void prepareLight(int day,int second){
             skyLight[j]=v;
         }
         wallHaze=blend(railLight[p.from],railLight[p.to],skyMix);
+        if(alt){
+            const Pixel other=blend(railLight[opposite(p.from)],railLight[opposite(p.to)],skyMix);
+            wallHaze=blend(wallHaze,other,(alt+4)>>3);
+        }
+        lastAlt=alt;
         starCoverage=p.from==0?32-skyMix:0;
 #ifndef SNOWFRAME_REFERENCE_STARS
         // Only keys 0, 1 and 7 bake fixed stars into the old close sky.
@@ -173,7 +200,14 @@ void prepareLight(int day,int second){
     // camera sees some sunlit faces in the morning too. Interpolate to
     // the appropriate direct exposure only after the local horizon clears.
     const bool pm=s.hour>0;
-    const float el=float(s.el);
+    // Adjacent EBC peaks can rise above the horizontal. Keep the diffuse key
+    // until the visible solar limb clears the local ridge. Blend into key 2
+    // over at least 0.65 deg, then converge on the measured 20 degree key.
+    const float clear=isEverest?float(ridge(s.az)-.507):-1.f;
+    const float edge=clear>-.65f?clear+.65f:0.f;
+    const float rawEl=float(s.el);
+    const float el=(edge>0 && rawEl>=edge && rawEl<20)
+        ?(rawEl-edge)*20.f/(20.f-edge):rawEl;
     int a=0,b=0;
     float mix=0;
     unsigned season=0;
@@ -190,7 +224,7 @@ void prepareLight(int day,int second){
         // contain blue backlighting, not the other peaks' warm sunrise.
         season=isNamcha?32u:unsigned(phase*32+.5f);
 
-        if(isNamcha && el<0){
+        if((isNamcha||isEverest) && rawEl<edge){
             // Key 1/15 provides diffuse sky light on the east/west horizon.
             // Keep shadowed terrain neutral through the pause after the pink
             // pulse, until the first direct ray clears the local mountain rim.
@@ -200,7 +234,7 @@ void prepareLight(int day,int second){
             }else{
                 const float contact=float(ridge(s.az)-.507);
                 a=pm?15:1; b=pm?14:2;
-                mix=ramp(contact,0,el);
+                mix=ramp(contact,edge,rawEl);
             }
         }else if(el < -4.5f){
             b=1;
@@ -221,20 +255,27 @@ void prepareLight(int day,int second){
                 mix=ramp(contact,0,el);
             }
         }else{
-            // Key 7 lies halfway in time from 20 degrees to solar noon.
-            // Solve the hour angle analytically, avoiding repeated bisection.
-            if(el>=20){
-                const double h=(sd(20)-sinLat*dec)/(cosLat*__builtin_sqrt(1-dec*dec));
+            // Derive the solar culmination from signed latitude and
+            // declination. December remains key 0 in both hemispheres.
+            const double horizontal=cosLat*__builtin_sqrt(1-dec*dec);
+            const double peak=sinLat*dec+horizontal;
+            const double top=peak>=.365?20.:
+                upperLightLevel(fatan2(peak,__builtin_sqrt(1-peak*peak))/rad);
+            const float phaseEl=el<=1.5f?el:float(1.5+(el-1.5)*18.5/(top-1.5));
+            // Key 7 lies halfway in time between the upper level and noon.
+            if(phaseEl>=20){
+                const double value=(sd(top)-sinLat*dec)/horizontal;
+                const double h=value>1?1:value< -1?-1:value;
                 const double span=fatan2(__builtin_sqrt(1-h*h),h)/rad;
-                const float offset=2*sat(float(1-__builtin_fabs(s.hour)/span));
+                const float offset=span>0?2*sat(float(1-__builtin_fabs(s.hour)/span)):2.f;
                 a=offset>=1?7:6;
                 mix=offset-(a-6);
             }else{
                 constexpr float level[]={0,1.5f,4,9,20};
                 int i=0;
-                while(i<3 && el>=level[i+1])++i;
+                while(i<3 && phaseEl>=level[i+1])++i;
                 a=i+2;
-                mix=(el-level[i])/(level[i+1]-level[i]);
+                mix=(phaseEl-level[i])/(level[i+1]-level[i]);
             }
             b=a+1;
             if(pm){a=16-a;b=16-b;}
@@ -272,22 +313,25 @@ void prepareLight(int day,int second){
         }
         return;
     }
-    if(isNamcha){
-
+    if(isNamcha||isEverest){
+        // Use each scene's own sky-scatter palette (key 16), including
+        // Everest's three seasonal exposures. Neither uses Meili's LUT.
         int left=a,right=b;
         const unsigned f=unsigned(256*sat(mix)+.5f);
         if(f==256)left=right;
         if(!f)right=left;
-        const int id=20000000+(((left*40+right)*257+int(f))*65)+int(season);
+        const int id=(isEverest?40000000:20000000)+(((left*40+right)*257+int(f))*65)+int(season);
         // Key 0 spans both sides of midnight. The lamp clock keeps advancing
         // independently of this fixed terrain key, including backward seeks.
         static LampLevels previous{};
         LampLevels gains;
-        gains.set(second);
         const bool cached=lastKey==id;
-        if(cached&&gains.same(previous))return;
+        if(isNamcha){
+            gains.set(second);
+            if(cached&&gains.same(previous))return;
+            previous=gains;
+        }else if(cached)return;
         lastKey=id;
-        previous=gains;
         const Pixel* from=endpoint(left,season,right);
         const Pixel* to=endpoint(right,season,left);
         if(!cached&&rose){
@@ -301,7 +345,7 @@ void prepareLight(int day,int second){
         }else if(!cached){
             for(unsigned j=0;j<wideSwatches;j++)color[j]=tween(from[j],to[j],f,j);
         }
-        updateLamps(left,right,f,season,rose,from,to,gains);
+        if(isNamcha)updateLamps(left,right,f,season,rose,from,to,gains);
         return;
     }
     // Canonicalize endpoints before caching, so stationary light costs no
